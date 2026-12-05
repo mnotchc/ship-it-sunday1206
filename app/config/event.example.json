@@ -1,0 +1,9 @@
+{
+  "phase": "活动交流",
+  "locationEnabled": true,
+  "locationEndsAt": "2026-12-06T21:30:00+08:00",
+  "map": {
+    "name": "会场桌位",
+    "rows": []
+  }
+}

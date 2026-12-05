@@ -1,0 +1,195 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { test } from 'node:test';
+import { setTimeout as wait } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+
+const invite = 'encounter-demo';
+const password = 'fixture-password';
+const firstPost = '我希望认识愿意一起做项目的伙伴。上次活动认识了几位做设计的朋友，后来大家都忙各自的事，我想看看有什么办法能自然地再次见面。';
+
+async function start(t, options = {}) {
+  const isDemo = options.demo ?? true;
+  const app = spawn(process.execPath, ['src/server.mjs', ...(isDemo ? ['--demo'] : [])], {
+    cwd: fileURLToPath(new URL('../', import.meta.url)),
+    env: { ...process.env, HOST: '127.0.0.1', PORT: '0', DEMO_DATABASE_PATH: ':memory:', DATABASE_PATH: ':memory:',
+      PUBLIC_BASE_URL: '', EVENT_INVITE_CODE: invite, FIRST_POST_MIN_CHARS: '50', AI_REFRESH_INTERVAL_SECONDS: '1',
+      AI_TIMEOUT_SECONDS: '0.7', LLM_BASE_URL: '', LLM_API_KEY: '', LLM_MODEL: '', ...options.env },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const exited = once(app, 'exit');
+  t.after(async () => {
+    if (app.exitCode === null && app.signalCode === null) app.kill();
+    await exited;
+  });
+  let stderr = '';
+  app.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
+  const origin = await Promise.race([
+    new Promise((resolve) => {
+      let stdout = '';
+      app.stdout.setEncoding('utf8').on('data', (chunk) => {
+        stdout += chunk;
+        const match = stdout.match(/http:\/\/127\.0\.0\.1:\d+/);
+        if (match) resolve(match[0]);
+      });
+    }),
+    exited.then(() => { throw new Error(stderr || '应用启动失败'); }),
+  ]);
+  return {
+    origin,
+    session() {
+      let cookie = '';
+      return async (path, fields, originOverride = origin) => {
+        const response = await fetch(origin + path, {
+          method: fields === undefined ? 'GET' : 'POST',
+          headers: { Cookie: cookie, Origin: originOverride },
+          body: fields === undefined ? undefined : new URLSearchParams(fields),
+          redirect: 'manual',
+        });
+        const nextCookie = response.headers.get('set-cookie');
+        if (nextCookie) cookie = nextCookie.split(';', 1)[0];
+        return { status: response.status, location: response.headers.get('location'),
+          cookie: nextCookie, body: await response.text() };
+      };
+    },
+  };
+}
+
+async function register(client, username) {
+  return client('/register', { username, password, invite, consent: 'on' });
+}
+
+async function eventually(check) {
+  for (let attempt = 0; attempt < 70; attempt++) {
+    const result = await check();
+    if (result) return result;
+    await wait(75);
+  }
+  assert.fail('等待后台更新超时');
+}
+
+test('注册、解锁、帖子评论和找人权限', { timeout: 15_000 }, async (t) => {
+  const app = await start(t);
+  const first = app.session();
+  const second = app.session();
+  const visitor = app.session();
+  assert.equal((await visitor('/health')).body, 'ok');
+  assert.equal((await visitor('/square')).status, 303);
+  assert.equal((await visitor('/insights/content')).status, 401);
+  assert.match((await visitor('/?invite=encounter-demo')).body, /调研种子/);
+  assert.equal((await visitor('/register', { username: '未注册', password, invite: '错误', consent: 'on' })).status, 422);
+
+  const registered = await register(first, '探路甲');
+  assert.equal(registered.location, '/contribute');
+  assert.match(registered.cookie, /HttpOnly; SameSite=Lax/);
+  assert.equal((await register(second, '探路甲')).status, 409);
+  assert.equal((await register(second, '探路乙')).status, 303);
+  assert.match((await first('/contribute')).body, /至少 50 个非空白字符/);
+  assert.equal((await first('/square')).location, '/contribute?next=%2Fsquare');
+  assert.equal((await first('/insights/content')).status, 403);
+  assert.equal((await first('/posts/new', { body: '不可越过首次贡献' })).status, 403);
+  assert.equal((await first('/contribute', { body: '太 短' })).status, 422);
+  assert.equal((await first('/contribute', { body: firstPost })).status, 303);
+  assert.equal((await second('/contribute', { body: firstPost + '体验反馈。' })).status, 303);
+
+  const created = await first('/posts/new', { title: '会场约聊', body: '<script>test</script> https://example.org/demo' });
+  const path = created.location;
+  assert.match(path, /^\/posts\/\d+$/);
+  assert.equal((await first('/posts/new', { body: '跨站提交' }, 'https://invalid.example')).status, 403);
+  const detail = (await second(path)).body;
+  assert.match(detail, /&lt;script&gt;test&lt;\/script&gt;/);
+  assert.match(detail, /href="https:\/\/example\.org\/demo"/);
+  assert.match((await second('/square?q=会场约聊')).body, /会场约聊/);
+  assert.equal((await second(path + '/delete', {})).status, 403);
+  assert.equal((await second(path + '/comments', { body: '来聊' })).status, 303);
+  const myComments = (await second('/me')).body;
+  const remove = myComments.match(/action="(\/comments\/\d+\/delete\?from=me)"/)[1];
+  assert.match((await first(path)).body, /来聊/);
+  assert.equal((await first(remove, {})).status, 403);
+  assert.equal((await second(remove, {})).location, '/me');
+  assert.doesNotMatch((await first(path)).body, /来聊/);
+  assert.equal((await first(path + '/edit', { title: '改过标题', body: '短帖' })).location, path);
+  assert.match((await second(path)).body, /改过标题/);
+
+  const author = (await second(path)).body.match(/href="(\/people\/\d+)">找 TA/)[1];
+  assert.match((await second(author)).body, /尚未分享位置/);
+  assert.equal((await first('/me', { desk: 'A1', location: '入口右侧', badge: '42',
+    availability: 'busy', location_visible: 'on' })).status, 303);
+  assert.equal((await second('/me', { desk: 'B2', availability: 'open', location_visible: 'on' })).status, 303);
+  assert.match((await first('/people')).body, /B 区 2 桌/);
+  const position = (await second(author)).body;
+  assert.match(position, /入口右侧/);
+  assert.match(position, /A 区 1 桌/);
+  assert.match(position, /暂时忙碌/);
+  assert.match((await second('/people?q=42')).body, /探路甲/);
+  assert.equal((await first('/me', { desk: 'A1', location: '入口右侧', badge: '42', availability: 'open' })).status, 303);
+  assert.doesNotMatch((await second(author)).body, /入口右侧|A 区 1 桌/);
+  assert.doesNotMatch((await second('/people?q=42')).body, /探路甲/);
+
+  assert.equal((await first(path + '/delete', {})).status, 303);
+  assert.equal((await second(path)).status, 404);
+  assert.equal((await first('/logout', {})).location, '/login');
+  assert.equal((await first('/login', { username: '探路甲', password: 'bad' })).status, 401);
+  assert.equal((await first('/login', { username: '探路甲', password })).location, '/square');
+
+  const rules = await eventually(async () => {
+    const current = (await second('/insights/content')).body;
+    return current.includes('关键词整理') && current;
+  });
+  assert.match(rules, /相关原帖/);
+  assert.match(rules, /0 位现场作者/);
+});
+
+test('洞察溯源、格式异常和超时时的降级', { timeout: 16_000 }, async (t) => {
+  let mode = 'ok';
+  let seen;
+  const model = createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const payload = JSON.parse(Buffer.concat(chunks));
+    seen = JSON.parse(payload.messages[1].content);
+    if (mode === 'slow') return;
+    const ids = mode === 'invalid' ? [999999] : [seen[0].id];
+    const result = { themes: [{ title: '现场主题', summary: '从共同任务开始交流。', scene: '活动后回访', ids }] };
+    response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(result) } }] }));
+  });
+  model.listen(0, '127.0.0.1');
+  await once(model, 'listening');
+  t.after(() => {
+    model.closeAllConnections();
+    model.close();
+  });
+  const app = await start(t, { demo: false, env: {
+    LLM_BASE_URL: 'http://127.0.0.1:' + model.address().port + '/v1',
+    LLM_API_KEY: 'fixture-key', LLM_MODEL: 'fixture-model',
+  } });
+  const user = app.session();
+  await register(user, '模型验证');
+  await user('/contribute', { title: '初次讨论', body: firstPost });
+  await user('/me', { location: '不发送给模型的桌位', badge: 'X-1', availability: 'open', location_visible: 'on' });
+  const insight = await eventually(async () => {
+    const { body } = await user('/insights/content');
+    return body.includes('现场主题') && body;
+  });
+  assert.match(insight, /\/posts\/1/);
+  assert.match(insight, /1 位现场作者/);
+  assert.doesNotMatch(JSON.stringify(seen), /模型验证|不发送给模型的桌位|fixture-password|fixture-key/);
+
+  mode = 'invalid';
+  await user('/posts/new', { body: '补充记录' });
+  const failure = await eventually(async () => {
+    const { body } = await user('/insights/content');
+    return body.includes('模型返回格式异常') && body;
+  });
+  assert.match(failure, /现场主题/);
+  assert.doesNotMatch(failure, /999999/);
+
+  mode = 'slow';
+  assert.equal((await user('/posts/1/delete', {})).status, 303);
+  assert.doesNotMatch((await user('/insights/content')).body, /\/posts\/1/);
+  await eventually(async () => (await user('/insights/content')).body.includes('模型响应超时'));
+  assert.match((await user('/square')).body, /补充记录/);
+  assert.equal((await user('/posts/new', { body: '洞察超时仍能发帖' })).status, 303);
+});

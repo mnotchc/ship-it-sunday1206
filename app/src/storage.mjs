@@ -1,0 +1,140 @@
+import { mkdirSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { seeds, seedOrder } from './seeds.mjs';
+
+export function openStore(path) {
+  if (path !== ':memory:') mkdirSync(dirname(resolve(path)), { recursive: true, mode: 0o700 });
+  const db = new DatabaseSync(path);
+  db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON');
+  const store = {
+    db,
+    get: (sql, ...args) => db.prepare(sql).get(...args),
+    all: (sql, ...args) => db.prepare(sql).all(...args),
+    run: (sql, ...args) => db.prepare(sql).run(...args),
+    transaction(action) {
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const result = action();
+        db.exec('COMMIT');
+        return result;
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+    },
+    changed(invalidate = false) {
+      db.exec(invalidate
+        ? 'UPDATE analysis SET revision = revision + 1, invalidated = revision + 1, retry_at = 0 WHERE id = 1'
+        : 'UPDATE analysis SET revision = revision + 1 WHERE id = 1');
+    },
+  };
+  if (store.get('PRAGMA user_version').user_version === 0) {
+    store.transaction(() => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS users (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          username TEXT NOT NULL,
+          username_key TEXT NOT NULL UNIQUE,
+          password_hash TEXT NOT NULL,
+          kind TEXT NOT NULL DEFAULT 'participant' CHECK (kind IN ('participant', 'test')),
+          created_at INTEGER NOT NULL,
+          unlocked_at INTEGER,
+          suspended INTEGER NOT NULL DEFAULT 0,
+          badge TEXT NOT NULL DEFAULT '',
+          location TEXT NOT NULL DEFAULT '',
+          desk TEXT NOT NULL DEFAULT '',
+          availability TEXT NOT NULL DEFAULT '',
+          location_visible INTEGER NOT NULL DEFAULT 0,
+          location_updated_at INTEGER
+        );
+        CREATE TABLE IF NOT EXISTS sessions (
+          token_hash TEXT PRIMARY KEY,
+          user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          expires_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS posts (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          author_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+          seed_key TEXT UNIQUE,
+          title TEXT NOT NULL,
+          body TEXT NOT NULL,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS comments (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          post_id INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+          author_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          body TEXT NOT NULL,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS comments_post ON comments(post_id, id);
+        CREATE TABLE IF NOT EXISTS event_settings (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          config TEXT NOT NULL DEFAULT '{}'
+        );
+        CREATE TABLE IF NOT EXISTS analysis (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          revision INTEGER NOT NULL DEFAULT 0,
+          invalidated INTEGER NOT NULL DEFAULT 0,
+          completed INTEGER NOT NULL DEFAULT -1,
+          snapshot TEXT,
+          error TEXT,
+          retry_at INTEGER NOT NULL DEFAULT 0,
+          lease_owner TEXT,
+          lease_until INTEGER NOT NULL DEFAULT 0
+        );
+        INSERT OR IGNORE INTO event_settings (id) VALUES (1);
+        INSERT OR IGNORE INTO analysis (id) VALUES (1);
+        PRAGMA user_version = 1;
+      `);
+    });
+  }
+  return store;
+}
+
+export const postFields = `p.*, u.username, COALESCE(u.kind, 'seed') AS source,
+  (SELECT COUNT(*) FROM comments c JOIN users cu ON c.author_id = cu.id
+    WHERE c.post_id = p.id AND cu.suspended = 0) AS comment_count`;
+export const visiblePost = '(p.author_id IS NULL OR u.suspended = 0)';
+
+export function eventSettings(store, demo = false) {
+  return {
+    phase: '活动交流',
+    locationEnabled: true,
+    locationEndsAt: '',
+    map: demo
+      ? { name: '示例桌位图', rows: [
+          [{ id: 'A1', label: 'A 区 1 桌' }, null, { id: 'B1', label: 'B 区 1 桌' }],
+          [{ id: 'A2', label: 'A 区 2 桌' }, null, { id: 'B2', label: 'B 区 2 桌' }],
+        ] }
+      : { name: '会场桌位', rows: [] },
+    ...JSON.parse(store.get('SELECT config FROM event_settings WHERE id = 1').config),
+  };
+}
+
+export function locationsOpen(event) {
+  return event.locationEnabled && (!event.locationEndsAt || Date.now() < Date.parse(event.locationEndsAt));
+}
+
+export function importSeeds(store, replace = false) {
+  return store.transaction(() => {
+    let count = 0;
+    const now = Date.now();
+    const { newest } = store.get('SELECT MAX(created_at) AS newest FROM posts WHERE seed_key IS NOT NULL');
+    for (const [position, number] of seedOrder.entries()) {
+      const [title, body] = seeds[number - 1];
+      const publishedAt = (newest ?? now) - position * 60_000;
+      count += store.run(`INSERT INTO posts (seed_key, title, body, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(seed_key) DO UPDATE SET title = excluded.title, body = excluded.body,
+          created_at = excluded.created_at, updated_at = excluded.updated_at
+        WHERE ? AND (posts.title <> excluded.title OR posts.body <> excluded.body OR posts.created_at <> excluded.created_at)`,
+      `prd-${number}`, title, body, publishedAt, now, Number(replace)).changes;
+    }
+    if (count) store.changed(replace);
+    return count;
+  });
+}
