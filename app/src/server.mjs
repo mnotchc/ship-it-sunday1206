@@ -168,6 +168,7 @@ async function route(request, response, context) {
 
   if (!post && path === '/health') {
     store.get('SELECT 1');
+    if (env.SHIP_IT_RELEASE) response.setHeader('X-Encounter-Release', env.SHIP_IT_RELEASE);
     response.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
     return response.end('ok');
   }

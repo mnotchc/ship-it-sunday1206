@@ -7,6 +7,7 @@
   "scripts": {
     "start": "node --env-file-if-exists=.env src/server.mjs",
     "local": "node src/server.mjs --local",
+    "local:watch": "node --watch --watch-path=src --watch-path=public --watch-preserve-output src/server.mjs --local",
     "manage": "node --env-file-if-exists=.env src/manage.mjs",
     "test": "node --test"
   }

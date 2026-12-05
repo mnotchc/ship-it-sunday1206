@@ -13,6 +13,8 @@ npm --prefix app run local
 
 浏览器打开 [本地网站](http://127.0.0.1:8786/)，手动输入初始邀请码 `shipit001`。注册后写满 50 个非空白字符，即可浏览广场、查看洞察和试用找人。本地和线上使用相同页面与注册规则，各自保存数据库和活动设置。首次使用时运行 `seed` 导入调研种子。
 
+在 Windows 上开发时，可用 `npm --prefix app run local:watch` 代替普通启动命令。修改 `app/src/` 或 `app/public/` 后，应用会自动重启。两个启动命令默认使用同一个本地端口。
+
 ## 正式配置
 
 复制 `app/.env.example` 到 `app/.env` 按需配置。邀请码通过管理后台设置。以下命令在项目根目录运行。数据库、活动配置文件和备份等相对路径，由 npm 在 `app/` 目录下解析。
@@ -82,7 +84,7 @@ npm --prefix app run manage -- --local admin-set "管理员用户名"
 
 为比赛应用启用独立的本机反向代理和 Quick Tunnel，按 [申请临时域名](docs/vps-deployment.md#申请临时域名) 取得 HTTPS 地址，将地址写入 `PUBLIC_BASE_URL` 并重启应用。保持隧道进程独立运行。发二维码前按 [微信扫码步骤](docs/vps-deployment.md#用微信扫码验证) 验证实际手机上的注册、投稿、评论、刷新和找人。
 
-更新前备份数据库。准备新版发布目录，换独立本机端口启动，保留旧版和持久数据库路径，然后按 [赛中更新与回滚](docs/vps-deployment.md#赛中更新与回滚) 检查、切换反向代理和回滚。
+后续更新用 [发布脚本](docs/vps-deployment.md#发布脚本)。脚本会备份数据库、在独立端口检查新版，再按 [赛中更新与回滚](docs/vps-deployment.md#赛中更新与回滚) 切换代理。
 
 ## 验证范围
 

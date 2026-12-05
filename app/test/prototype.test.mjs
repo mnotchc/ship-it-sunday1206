@@ -59,6 +59,7 @@ async function start(t, options = {}) {
         const binary = response.headers.get('content-type') === 'application/octet-stream';
         return { status: response.status, location: response.headers.get('location'),
           disposition: response.headers.get('content-disposition'),
+          release: response.headers.get('x-encounter-release'),
           cookie: nextCookie, body: binary ? Buffer.from(await response.arrayBuffer()) : await response.text() };
       };
     },
@@ -79,11 +80,13 @@ async function eventually(check) {
 }
 
 test('注册、解锁、帖子评论和找人权限', { timeout: 15_000 }, async (t) => {
-  const app = await start(t, { local: true });
+  const app = await start(t, { local: true, env: { SHIP_IT_RELEASE: 'fixture-release' } });
   const first = app.session();
   const second = app.session();
   const visitor = app.session();
-  assert.equal((await visitor('/health')).body, 'ok');
+  const health = await visitor('/health');
+  assert.equal(health.body, 'ok');
+  assert.equal(health.release, 'fixture-release');
   assert.equal((await visitor('/square')).status, 303);
   assert.equal((await visitor('/insights/content')).status, 401);
   const welcome = (await visitor('/?invite=旧链接邀请码')).body;
