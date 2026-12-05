@@ -1,8 +1,10 @@
-首次接手项目时，必读 [PRD](hackathon_social_prd.md) 和 `Ship-it-Sunday1206赛事资料.md`，开发和验收以 [PRD 第 14 节](hackathon_social_prd.md#14-开发范围及验收清单) 为准。`README.md` 和 `docs/system-design.md` 如存在，也先阅读。
+每个新对话接手本项目时，先阅读 [系统设计](docs/system-design.md)。当前实现、行为约定和数据规则以系统设计为准。改动这些规则时，同步更新对应章节。
+
+首次接手项目时，再阅读 [PRD](hackathon_social_prd.md)、[赛事资料](Ship-it-Sunday1206赛事资料.md) 和 [README](README.md)。规划后续功能时，参考 [PRD 的开发范围及验收清单](hackathon_social_prd.md#14-开发范围及验收清单)。
 
 `选题/` 内的文件较大，仅在用户明确要求时读取。
 
-原型代码在 `app/`。本地启动、配置和管理命令见 [README](README.md)，VPS 的应用和隧道操作见 [部署说明](docs/vps-deployment.md)。
+应用代码在 `app/`。本地启动、配置和管理命令见 [README](README.md)，VPS 的应用和隧道操作见 [部署说明](docs/vps-deployment.md)。
 
 比赛产品的生产部署目录是 VPS `racknerd1` 上的 `/opt/ship-it-web`。
 
