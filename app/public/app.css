@@ -141,6 +141,23 @@ fieldset { border: 1px solid var(--line); border-radius: 9px; margin: 0; min-wid
 .plain-list li form { flex: none; margin: 0; }
 .plain-list a { overflow-wrap: anywhere; }
 
+.admin-menu, .admin-toolbar, .admin-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.admin-menu { margin-bottom: 20px; }
+.admin-menu a { display: inline-flex; align-items: center; min-height: 44px; padding: 8px 12px; border-radius: 8px; text-decoration: none; color: var(--ink); }
+.admin-menu a[aria-current] { background: var(--soft); color: var(--accent-dark); font-weight: 700; }
+.admin-menu form { margin-left: auto; }
+.admin-toolbar { margin-bottom: 14px; }
+.admin-toolbar .search { flex: 1 1 220px; margin: 0; }
+.admin-list { display: grid; gap: 10px; list-style: none; margin: 0; padding: 0; }
+.admin-card { display: grid; gap: 8px; overflow-wrap: anywhere; }
+.admin-card h2 a { color: var(--ink); }
+.admin-counts { display: grid; grid-template-columns: repeat(auto-fit, minmax(90px, 1fr)); gap: 8px; margin: 0; }
+.admin-counts div { padding: 8px 10px; border-radius: 8px; background: var(--paper); }
+.admin-counts dt { color: var(--muted); }
+.admin-counts dd { margin: 1px 0 0; font-weight: 720; }
+.admin-login { max-width: 420px; }
+.danger-button { background: #842c17; }
+
 @media (max-width: 650px) {
   .top-inner { min-height: 55px; padding: 0 16px; justify-content: space-between; gap: 10px; }
   .menu { position: fixed; z-index: 1; left: 0; right: 0; bottom: 0; padding: 6px 10px; padding-bottom: calc(6px + env(safe-area-inset-bottom)); background: var(--card); border-top: 1px solid var(--line); justify-content: space-around; }

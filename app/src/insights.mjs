@@ -19,7 +19,7 @@ function readInput(store, demo) {
     ORDER BY p.author_id IS NULL, p.updated_at DESC, p.id DESC LIMIT 45`, demo ? 'test' : 'participant');
   for (const post of posts) {
     post.comments = store.all(`SELECT c.body FROM comments c JOIN users u ON c.author_id = u.id
-      WHERE c.post_id = ? AND u.suspended = 0 AND u.kind = ?
+      WHERE c.post_id = ? AND c.hidden = 0 AND u.suspended = 0 AND u.kind = ?
       ORDER BY c.id DESC LIMIT 6`, post.id, demo ? 'test' : 'participant').map(({ body }) => body);
   }
   return posts;

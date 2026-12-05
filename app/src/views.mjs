@@ -1,4 +1,4 @@
-const escape = (value = '') => String(value).replace(/[&<>"']/g, (char) =>
+export const escape = (value = '') => String(value).replace(/[&<>"']/g, (char) =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 const brief = (text, max = 175) => Array.from(text).length > max
   ? Array.from(text).slice(0, max).join('') + '…' : text;
@@ -7,7 +7,7 @@ const statusLabels = { open: '可以聊', busy: '暂时忙碌', '': '未设置' 
 const timeFormat = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit',
 });
-const time = (stamp) => timeFormat.format(stamp);
+export const time = (stamp) => timeFormat.format(stamp);
 const notice = (error) => error ? '<p class="notice error" role="alert">' + escape(error) + '</p>' : '';
 
 function richText(value) {
@@ -305,12 +305,17 @@ export function me(context, { event, locationOpen, posts, comments, error, field
     '<div class="form-footer"><button>保存设置</button>' +
     '<button class="subtle danger" type="submit" formaction="/me/clear" data-confirm-button="确定清除位置和编号吗？">清除位置资料</button></div>' +
     '</form></section><section class="panel profile"><h2>我的帖子</h2>' +
-    (posts.length ? '<ul class="plain-list">' + posts.map((post) => '<li><a href="/posts/' + post.id + '">' +
-      postTitle(post) + '</a><span class="muted">' + time(post.created_at) + '</span></li>').join('') + '</ul>'
+    (posts.length ? '<ul class="plain-list">' + posts.map((post) => '<li>' +
+      (post.hidden ? '<span>' + postTitle(post) + ' <small>已隐藏</small></span>' +
+        removeForm('/posts/' + post.id + '/delete', '删除帖子')
+        : '<a href="/posts/' + post.id + '">' + postTitle(post) + '</a><span class="muted">' +
+          time(post.created_at) + '</span>') + '</li>').join('') + '</ul>'
       : '<p class="muted">暂无帖子。</p>') + '<h2>我的评论</h2>' +
     (comments.length ? '<ul class="plain-list">' + comments.map((comment) =>
-      '<li><a href="/posts/' + comment.post_id + '#comments">' + escape(brief(comment.body, 42)) +
-      '</a>' + removeForm('/comments/' + comment.id + '/delete?from=me', '删除评论') + '</li>').join('') + '</ul>'
+      '<li>' + (comment.hidden || comment.post_hidden ? '<span>' + escape(brief(comment.body, 42)) +
+        ' <small>已隐藏</small></span>' : '<a href="/posts/' + comment.post_id + '#comments">' +
+        escape(brief(comment.body, 42)) + '</a>') +
+      removeForm('/comments/' + comment.id + '/delete?from=me', '删除评论') + '</li>').join('') + '</ul>'
       : '<p class="muted">暂无评论。</p>') + '</section>' +
     '<section class="panel profile"><h2>使用说明与隐私</h2><p>' + privacy(context) + '</p>' +
     '<form method="post" action="/logout"><button class="secondary">退出登录</button></form></section>', '/me');

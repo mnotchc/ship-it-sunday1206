@@ -2,7 +2,10 @@ import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { openStore, importSeeds, eventSettings, locationsOpen, postFields, visiblePost } from './storage.mjs';
 import { insightWorker, loadInsights } from './insights.mjs';
-import { createSession, dropSession, userFor, getToken, hashPassword, passwordMatches, sameOrigin, rateLimiter } from './security.mjs';
+import { createSession, dropSession, userFor, getToken, hashPassword, passwordMatches, sameOrigin, rateLimiter,
+  normalizedUsername, usernameKey, validUsername } from './security.mjs';
+import { HttpError, redirect, send, readForm } from './http.mjs';
+import { adminRouter } from './admin.mjs';
 import * as views from './views.mjs';
 
 const env = process.env;
@@ -32,44 +35,14 @@ if (!demo && [env.LLM_BASE_URL, env.LLM_API_KEY, env.LLM_MODEL].some(Boolean)) {
 }
 
 const store = openStore(demo ? env.DEMO_DATABASE_PATH || './data/demo.sqlite' : env.DATABASE_PATH || './data/encounter.sqlite');
-if (demo) importSeeds(store);
+if (demo && !store.get('SELECT seeds_initialized FROM event_settings WHERE id = 1').seeds_initialized) importSeeds(store);
 const stopInsights = insightWorker(store, modelConfig, demo);
 const limit = rateLimiter();
+const admin = adminRouter(store, publicOrigin, demo);
 const assets = new Map([
   ['/assets/app.css', ['text/css', 'app.css']],
   ['/assets/app.js', ['text/javascript', 'app.js']],
 ].map(([path, [type, name]]) => [path, { type, data: readFileSync(new URL('../public/' + name, import.meta.url)) }]));
-
-class HttpError extends Error {
-  constructor(status, message) {
-    super(message);
-    this.status = status;
-  }
-}
-
-function redirect(response, path) {
-  response.writeHead(303, { Location: path });
-  response.end();
-}
-
-function send(response, status, html) {
-  response.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8' });
-  response.end(html);
-}
-
-async function readForm(request) {
-  if (request.headers['content-type']?.split(';')[0] !== 'application/x-www-form-urlencoded') {
-    throw new HttpError(415, '请用网站表单提交。');
-  }
-  let size = 0;
-  const chunks = [];
-  for await (const chunk of request) {
-    size += chunk.length;
-    if (size <= 65_536) chunks.push(chunk);
-  }
-  if (size > 65_536) throw new HttpError(413, '提交内容太长，请缩短后重试。');
-  return Object.fromEntries(new URLSearchParams(Buffer.concat(chunks).toString('utf8')));
-}
 
 function safeNext(value) {
   return /^\/(?:square|insights|me|people(?:\/\d+)?|posts\/(?:\d+|new))$/.test(value || '') ? value : '';
@@ -80,19 +53,20 @@ function withNext(path, next) {
 }
 
 function seedPreview() {
-  return store.all('SELECT title, body FROM posts WHERE author_id IS NULL ORDER BY created_at DESC, id DESC LIMIT 2');
+  return store.all('SELECT title, body FROM posts WHERE author_id IS NULL AND hidden = 0 ' +
+    'ORDER BY created_at DESC, id DESC LIMIT 2');
 }
 
-function getPost(id) {
+function getPost(id, ownerId = null) {
   const post = store.get('SELECT ' + postFields + ' FROM posts p LEFT JOIN users u ON p.author_id = u.id ' +
-    'WHERE p.id = ? AND ' + visiblePost, id);
+    'WHERE p.id = ? AND ((' + visiblePost + ') OR p.author_id = ?)', id, ownerId);
   if (!post) throw new HttpError(404, '帖子已删除或当前不可见。');
   return post;
 }
 
 function getComments(id) {
   return store.all('SELECT c.*, u.username, u.kind FROM comments c JOIN users u ON c.author_id = u.id ' +
-    'WHERE c.post_id = ? AND u.suspended = 0 ORDER BY c.id', id);
+    'WHERE c.post_id = ? AND c.hidden = 0 AND u.suspended = 0 ORDER BY c.id', id);
 }
 
 function postFieldsFrom(fields, minimum = 1) {
@@ -121,9 +95,8 @@ function profilePage(context, event, fields, error) {
   return views.me(context, {
     event, fields, error, locationOpen: locationsOpen(event),
     posts: store.all('SELECT * FROM posts WHERE author_id = ? ORDER BY id DESC', context.user.id),
-    comments: store.all('SELECT c.* FROM comments c JOIN posts p ON c.post_id = p.id ' +
-      'LEFT JOIN users u ON p.author_id = u.id WHERE c.author_id = ? AND ' + visiblePost +
-      ' ORDER BY c.id DESC', context.user.id),
+    comments: store.all('SELECT c.*, NOT (' + visiblePost + ') AS post_hidden FROM comments c JOIN posts p ON c.post_id = p.id ' +
+      'LEFT JOIN users u ON p.author_id = u.id WHERE c.author_id = ? ORDER BY c.id DESC', context.user.id),
   });
 }
 
@@ -140,26 +113,26 @@ async function authPage(request, response, context, url, fields, post) {
     if (getToken(request)) dropSession(store, request, response, Boolean(publicOrigin));
     return show(url.searchParams.has('expired') ? '登录状态已过期，请重新登录。' : '');
   }
-  const username = (fields.username || '').trim().normalize('NFKC');
-  const usernameKey = username.toLowerCase().normalize('NFKC');
+  const username = normalizedUsername(fields.username);
+  const key = usernameKey(username);
   const password = fields.password || '';
   if (register) {
     if (invite.trim() !== inviteCode) return show('活动邀请码不正确。', 422);
     if (!fields.consent) return show('请阅读并确认使用说明。', 422);
-    if (!/^[\p{L}\p{N}][\p{L}\p{M}\p{N}_ -]{1,23}$/u.test(username)) {
+    if (!validUsername(username)) {
       return show('用户名需为 2–24 个字符，可用文字、数字、空格、下划线及连字符。', 422);
     }
     if (Array.from(password).length < 6 || password.length > 128) return show('密码需要 6–128 个字符。', 422);
     const passwordHash = await hashPassword(password);
     const user = store.get('INSERT INTO users (username, username_key, password_hash, kind, created_at) ' +
       'VALUES (?, ?, ?, ?, ?) ON CONFLICT(username_key) DO NOTHING RETURNING id',
-    username, usernameKey, passwordHash, demo ? 'test' : 'participant', Date.now());
+    username, key, passwordHash, demo ? 'test' : 'participant', Date.now());
     if (!user) return show('用户名已被使用，请换一个。', 409);
     createSession(store, response, user.id, Boolean(publicOrigin));
     return redirect(response, withNext('/contribute', next));
   }
   if (!username || !password || password.length > 128) return show('用户名或密码不正确。', 401);
-  const user = store.get('SELECT id, password_hash, unlocked_at, suspended FROM users WHERE username_key = ?', usernameKey);
+  const user = store.get('SELECT id, password_hash, unlocked_at, suspended FROM users WHERE username_key = ?', key);
   if (!await passwordMatches(password, user?.password_hash) || !user || user.suspended) {
     return show('用户名或密码不正确，或账号已暂停。', 401);
   }
@@ -172,6 +145,7 @@ async function route(request, response, context) {
   const path = url.pathname;
   const post = request.method === 'POST';
   if (!post && request.method !== 'GET') throw new HttpError(405, '请求方式不支持。');
+  if (path === '/admin' || path.startsWith('/admin/')) return admin(request, response, url);
 
   if (!post && path === '/health') {
     store.get('SELECT 1');
@@ -243,8 +217,8 @@ async function route(request, response, context) {
   }
   const postMatch = /^\/posts\/(\d+)(?:\/(edit|delete|comments))?$/.exec(path);
   if (postMatch) {
-    const current = getPost(Number(postMatch[1]));
     const action = postMatch[2];
+    const current = getPost(Number(postMatch[1]), post && action === 'delete' ? user.id : null);
     if (!post && !action) return send(response, 200, views.postDetail(context, { post: current, comments: getComments(current.id) }));
     if (action === 'edit' || (post && action === 'delete')) {
       if (current.author_id !== user.id) throw new HttpError(403, '只能修改自己的帖子。');

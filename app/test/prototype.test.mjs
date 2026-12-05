@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { mkdtemp, rm, rmdir, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { openStore } from '../src/storage.mjs';
+import { setAdminAccount } from '../src/admin-auth.mjs';
 
 const invite = 'encounter-demo';
 const password = 'fixture-password';
@@ -20,10 +25,11 @@ async function start(t, options = {}) {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   const exited = once(app, 'exit');
-  t.after(async () => {
+  const stop = async () => {
     if (app.exitCode === null && app.signalCode === null) app.kill();
     await exited;
-  });
+  };
+  t.after(stop);
   let stderr = '';
   app.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
   const origin = await Promise.race([
@@ -39,6 +45,7 @@ async function start(t, options = {}) {
   ]);
   return {
     origin,
+    stop,
     session() {
       let cookie = '';
       return async (path, fields, originOverride = origin) => {
@@ -50,8 +57,10 @@ async function start(t, options = {}) {
         });
         const nextCookie = response.headers.get('set-cookie');
         if (nextCookie) cookie = nextCookie.split(';', 1)[0];
+        const binary = response.headers.get('content-type') === 'application/octet-stream';
         return { status: response.status, location: response.headers.get('location'),
-          cookie: nextCookie, body: await response.text() };
+          disposition: response.headers.get('content-disposition'),
+          cookie: nextCookie, body: binary ? Buffer.from(await response.arrayBuffer()) : await response.text() };
       };
     },
   };
@@ -192,4 +201,88 @@ test('洞察溯源、格式异常和超时时的降级', { timeout: 16_000 }, as
   await eventually(async () => (await user('/insights/content')).body.includes('模型响应超时'));
   assert.match((await user('/square')).body, /补充记录/);
   assert.equal((await user('/posts/new', { body: '洞察超时仍能发帖' })).status, 303);
+});
+
+test('独立后台登录、内容管理、备份和导出', { timeout: 18_000 }, async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'encounter-admin-test-'));
+  const dbPath = join(dir, 'test.sqlite');
+  const backupPath = join(dir, 'backup.sqlite');
+  let app;
+  t.after(async () => {
+    await app?.stop();
+    for (const path of [dbPath, backupPath]) {
+      for (const suffix of ['', '-wal', '-shm']) await rm(path + suffix, { force: true });
+    }
+    await rmdir(dir);
+  });
+  const setup = openStore(dbPath);
+  const adminPassword = 'fixture-admin-password';
+  await setAdminAccount(setup, '后台验证', adminPassword);
+  setup.db.close();
+
+  app = await start(t, { demo: false, env: { DATABASE_PATH: dbPath } });
+  const operator = app.session();
+  const participant = app.session();
+  assert.equal((await register(participant, '普通成员')).location, '/contribute');
+  await participant('/contribute', { title: '第一条帖子', body: firstPost });
+  assert.equal((await participant('/admin')).location, '/admin/login');
+  assert.equal((await participant('/admin/data/export', {})).status, 401);
+  assert.equal((await participant('/admin/login', { username: '普通成员', password })).status, 401);
+  assert.equal((await operator('/admin/login', { username: '后台验证', password: '错误' })).status, 401);
+  const login = await operator('/admin/login', { username: '后台验证', password: adminPassword });
+  assert.equal(login.location, '/admin');
+  assert.match(login.cookie, /encounter_admin=.*Path=\/admin; HttpOnly; SameSite=Strict/);
+  assert.equal((await operator('/square')).status, 303);
+  const members = (await operator('/admin/users?q=普通')).body;
+  assert.match(members, /普通成员/);
+  assert.match(members, /参赛者/);
+  assert.doesNotMatch(members, /测试账号/);
+  assert.equal((await operator('/admin/users/new', {
+    username: '后台创建', password, kind: 'participant',
+  }, 'https://invalid.example')).status, 403);
+  assert.equal((await operator('/admin/users/new', { username: '后台创建', password, kind: 'test' })).status, 303);
+  assert.match((await operator('/admin/users/2')).body, /后台创建/);
+
+  assert.equal((await operator('/admin/posts/new', { title: '活动调研问题', body: '种子正文' })).status, 303);
+  assert.equal((await operator('/admin/posts/2/edit', { title: '活动新问题', body: '修改后的种子正文' })).status, 303);
+  assert.match((await participant('/posts/2')).body, /活动新问题/);
+  await participant('/posts/1/comments', { body: '给原帖留一条评论' });
+  assert.match((await operator('/admin/comments/1')).body, /给原帖留一条评论/);
+  assert.equal((await operator('/admin/comments/1/hide', {})).status, 303);
+  assert.doesNotMatch((await participant('/posts/1')).body, /给原帖留一条评论/);
+  const restored = await operator('/admin/comments/1/restore', {});
+  assert.equal(restored.status, 303);
+  assert.match((await participant('/posts/1')).body, /给原帖留一条评论/);
+  assert.equal((await operator('/admin/posts/1/hide', {})).status, 303);
+  assert.equal((await participant('/posts/1')).status, 404);
+  assert.match((await participant('/me')).body, /第一条帖子/);
+  const exported = await operator('/admin/data/export', {});
+  assert.match(exported.disposition, /attachment;.*\.json/);
+  const data = JSON.parse(exported.body);
+  assert.deepEqual(data.posts.map((post) => post.title), ['活动新问题']);
+  assert.deepEqual(data.comments, []);
+  assert.doesNotMatch(exported.body, /password_hash|token_hash/);
+
+  const saved = await operator('/admin/data/backup', {});
+  assert.match(saved.disposition, /attachment;.*\.sqlite/);
+  assert.equal(saved.body.subarray(0, 15).toString(), 'SQLite format 3');
+  await writeFile(backupPath, saved.body);
+  const copy = openStore(backupPath);
+  try {
+    assert.equal(copy.get('SELECT count(*) AS count FROM posts').count, 2);
+    assert.equal(copy.get('PRAGMA integrity_check').integrity_check, 'ok');
+  } finally {
+    copy.db.close();
+  }
+
+  const reset = await operator('/admin/users/1', { username: '普通成员', kind: 'participant', password: '新的参与者密码' });
+  assert.equal(reset.status, 303);
+  assert.equal((await participant('/square')).location, '/login?next=%2Fsquare&expired=1');
+  assert.match((await operator('/admin/users/1/delete')).body, /1 条帖子和 1 条评论/);
+  assert.match((await operator('/admin/users/1')).body, /普通成员/);
+  assert.equal((await operator('/admin/users/1/delete', {})).status, 303);
+  assert.equal((await operator('/admin/posts/1')).status, 404);
+  assert.match((await operator('/admin/data')).body, /删除账号/);
+  assert.equal((await operator('/admin/logout', {})).location, '/admin/login');
+  assert.equal((await operator('/admin/data')).location, '/admin/login');
 });

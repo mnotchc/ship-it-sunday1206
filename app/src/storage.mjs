@@ -31,6 +31,7 @@ export function openStore(path) {
   };
   if (store.get('PRAGMA user_version').user_version === 0) {
     store.transaction(() => {
+      if (store.get('PRAGMA user_version').user_version !== 0) return;
       db.exec(`
         CREATE TABLE IF NOT EXISTS users (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -92,13 +93,42 @@ export function openStore(path) {
       `);
     });
   }
+  if (store.get('PRAGMA user_version').user_version === 1) {
+    store.transaction(() => {
+      if (store.get('PRAGMA user_version').user_version !== 1) return;
+      db.exec(`
+        ALTER TABLE posts ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE comments ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE event_settings ADD COLUMN seeds_initialized INTEGER NOT NULL DEFAULT 0;
+        UPDATE event_settings SET seeds_initialized = 1 WHERE EXISTS (SELECT 1 FROM posts WHERE seed_key IS NOT NULL);
+        CREATE TABLE admin_account (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          username TEXT NOT NULL,
+          username_key TEXT NOT NULL,
+          password_hash TEXT NOT NULL
+        );
+        CREATE TABLE admin_sessions (
+          token_hash TEXT PRIMARY KEY,
+          expires_at INTEGER NOT NULL
+        );
+        CREATE TABLE admin_actions (
+          id INTEGER PRIMARY KEY,
+          username TEXT NOT NULL,
+          action TEXT NOT NULL,
+          target_id INTEGER,
+          created_at INTEGER NOT NULL
+        );
+        PRAGMA user_version = 2;
+      `);
+    });
+  }
   return store;
 }
 
 export const postFields = `p.*, u.username, COALESCE(u.kind, 'seed') AS source,
   (SELECT COUNT(*) FROM comments c JOIN users cu ON c.author_id = cu.id
-    WHERE c.post_id = p.id AND cu.suspended = 0) AS comment_count`;
-export const visiblePost = '(p.author_id IS NULL OR u.suspended = 0)';
+    WHERE c.post_id = p.id AND c.hidden = 0 AND cu.suspended = 0) AS comment_count`;
+export const visiblePost = 'p.hidden = 0 AND (p.author_id IS NULL OR u.suspended = 0)';
 
 export function eventSettings(store, demo = false) {
   return {
@@ -135,6 +165,7 @@ export function importSeeds(store, replace = false) {
       `prd-${number}`, title, body, publishedAt, now, Number(replace)).changes;
     }
     if (count) store.changed(replace);
+    store.run('UPDATE event_settings SET seeds_initialized = 1 WHERE id = 1');
     return count;
   });
 }

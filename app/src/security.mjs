@@ -5,7 +5,7 @@ const derive = promisify(scrypt);
 const cookieName = 'encounter_session';
 const sessionSeconds = 3 * 24 * 60 * 60;
 
-function tokenHash(token) {
+export function tokenHash(token) {
   return createHash('sha256').update(token).digest('hex');
 }
 
@@ -50,6 +50,18 @@ export async function passwordMatches(password, stored) {
   const [salt, hash] = stored ? stored.split(':') : ['0'.repeat(32), '0'.repeat(128)];
   const candidate = await derive(password, salt, 64);
   return timingSafeEqual(candidate, Buffer.from(hash, 'hex')) && Boolean(stored);
+}
+
+export function normalizedUsername(value = '') {
+  return value.trim().normalize('NFKC');
+}
+
+export function usernameKey(username) {
+  return username.toLowerCase().normalize('NFKC');
+}
+
+export function validUsername(username) {
+  return /^[\p{L}\p{N}][\p{L}\p{M}\p{N}_ -]{1,23}$/u.test(username);
 }
 
 export function sameOrigin(request, publicOrigin) {

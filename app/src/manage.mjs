@@ -1,33 +1,23 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { backup } from 'node:sqlite';
-import { openStore, eventSettings, importSeeds, visiblePost } from './storage.mjs';
+import { openStore, eventSettings, importSeeds } from './storage.mjs';
+import { stats, exportData, postExportFields, commentExportFields } from './management-data.mjs';
+import { setAdminAccount } from './admin-auth.mjs';
+import { readSecret } from './terminal.mjs';
 
-const [command, first, second, third] = process.argv.slice(2);
-const dbPath = process.env.DATABASE_PATH || './data/encounter.sqlite';
+const args = process.argv.slice(2);
+const demo = args[0] === '--demo';
+const [command, first, second, third] = demo ? args.slice(1) : args;
+const dbPath = demo ? process.env.DEMO_DATABASE_PATH || './data/demo.sqlite'
+  : process.env.DATABASE_PATH || './data/encounter.sqlite';
 const store = command ? openStore(dbPath) : null;
 const print = (value) => console.log(JSON.stringify(value, null, 2));
-const bodyFields = 'p.id, p.author_id, p.seed_key, p.title, p.body, p.created_at, p.updated_at';
-const commentFields = 'c.id, c.post_id, c.author_id, c.body, c.created_at, c.updated_at';
 
 function id(value) {
   const number = Number(value);
   if (!Number.isSafeInteger(number) || number < 1) throw new Error('请输入有效的数字 ID。');
   return number;
-}
-
-function stats() {
-  return store.get(`SELECT
-    (SELECT count(*) FROM users WHERE kind = 'participant') AS participants,
-    (SELECT count(*) FROM users WHERE kind = 'participant' AND unlocked_at IS NOT NULL) AS unlocked,
-    (SELECT count(*) FROM posts p JOIN users u ON u.id = p.author_id
-        WHERE u.kind = 'participant' AND u.suspended = 0) AS participant_posts,
-    (SELECT count(*) FROM comments c JOIN users cu ON cu.id = c.author_id
-        JOIN posts p ON p.id = c.post_id LEFT JOIN users u ON u.id = p.author_id
-        WHERE cu.kind = 'participant' AND cu.suspended = 0 AND ${visiblePost}
-        AND (p.author_id IS NULL OR u.kind = 'participant')) AS participant_comments,
-    (SELECT count(*) FROM posts WHERE author_id IS NULL) AS seeds,
-    (SELECT count(*) FROM users WHERE kind = 'test') AS test_accounts`);
 }
 
 function saveConfig(config) {
@@ -74,11 +64,19 @@ async function main() {
     case 'users':
       return print(store.all('SELECT id, username, kind, created_at, unlocked_at, suspended FROM users ORDER BY id'));
     case 'posts':
-      return print(store.all('SELECT ' + bodyFields + ' FROM posts p ORDER BY p.id DESC'));
+      return print(store.all('SELECT ' + postExportFields + ' FROM posts p ORDER BY p.id DESC'));
     case 'comments':
-      return print(store.all('SELECT ' + commentFields + ' FROM comments c ORDER BY c.id DESC'));
+      return print(store.all('SELECT ' + commentExportFields + ' FROM comments c ORDER BY c.id DESC'));
     case 'stats':
-      return print(stats());
+      return print(stats(store));
+    case 'admin-set': {
+      if (!first) throw new Error('请提供管理员用户名。');
+      const password = await readSecret('设置管理员密码（至少 12 字符）：');
+      const repeated = await readSecret('再输入一次密码：');
+      if (password !== repeated) throw new Error('两次密码不一致，请重新运行命令。');
+      await setAdminAccount(store, first, password);
+      return console.log('管理员账号已设置。');
+    }
     case 'seed':
       if (first === '--replace') return print({ changed: importSeeds(store, true) });
       return print({ imported: importSeeds(store) });
@@ -126,15 +124,7 @@ async function main() {
       store.run('UPDATE analysis SET revision = revision + 1, retry_at = 0 WHERE id = 1');
       return print({ queued: true });
     case 'export':
-      return print(store.transaction(() => ({
-        stats: stats(),
-        posts: store.all('SELECT ' + bodyFields + ' FROM posts p LEFT JOIN users u ON p.author_id = u.id ' +
-          'WHERE p.author_id IS NULL OR (u.kind = ? AND u.suspended = 0) ORDER BY p.id', 'participant'),
-        comments: store.all('SELECT ' + commentFields + ' FROM comments c JOIN posts p ON p.id = c.post_id ' +
-          'JOIN users cu ON c.author_id = cu.id LEFT JOIN users u ON p.author_id = u.id ' +
-          'WHERE cu.kind = ? AND cu.suspended = 0 AND (p.author_id IS NULL OR (u.kind = ? AND u.suspended = 0)) ' +
-          'ORDER BY c.id', 'participant', 'participant'),
-      })));
+      return print(exportData(store));
     case 'backup': {
       if (!first) throw new Error('请指定备份文件路径。');
       const target = resolve(first);
@@ -159,7 +149,7 @@ async function main() {
       });
       return print({ purged: true });
     default:
-      console.log('命令：users | posts | comments | stats | seed [--replace] | seed-add <标题> <文件> | ' +
+      console.log('命令：admin-set <用户名> | users | posts | comments | stats | seed [--replace] | seed-add <标题> <文件> | ' +
         'seed-edit <ID> <标题> <文件> | remove-post <ID> | remove-comment <ID> | suspend <ID> | restore <ID> | ' +
         'test <ID> | config [文件] | refresh-insights | export | backup <文件> | close-locations | purge --confirm');
       if (command) process.exitCode = 1;
