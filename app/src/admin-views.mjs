@@ -1,6 +1,6 @@
-import { escape, page, time } from './views.mjs';
+import { escape, page, time, usernameField } from './views.mjs';
 
-const tabs = { users: '账号', posts: '帖子', comments: '评论', data: '数据库' };
+const tabs = { users: '账号', registration: '注册设置', posts: '帖子', comments: '评论', data: '数据库' };
 
 function tip(error) {
   return error ? '<p class="notice error" role="alert">' + escape(error) + '</p>' : '';
@@ -25,9 +25,9 @@ function submit(path, label, style = 'secondary') {
 export function login({ error, username, enabled }) {
   return layout('管理后台', '<section class="panel admin-login">' + (enabled ?
     '<form method="post" action="/admin/login">' + tip(error) +
-    '<label>管理员账号<input name="username" required maxlength="48" autocomplete="username" value="' +
+    '<label>管理员账号<input name="username" required maxlength="48" autocomplete="username" placeholder="输入管理员用户名" value="' +
     escape(username) + '"></label><label>管理员密码<input name="password" required maxlength="128" ' +
-    'type="password" autocomplete="current-password"></label><button>登录后台</button></form>'
+    'type="password" placeholder="12–128 个字符" autocomplete="current-password"></label><button>登录后台</button></form>'
     : '<p>管理员账号尚未设置。请在运行网站的电脑上完成初始化。</p>') + '</section>');
 }
 
@@ -36,14 +36,15 @@ function contentLabel(type, entry) {
   return escape(label.length > 54 ? label.slice(0, 54) + '…' : label);
 }
 
-export function entries(type, { rows, query, number, more }) {
+export function entries(type, { rows, query, number, more, authorId }) {
   const path = '/admin/' + type;
   const url = (page) => path + '?' + escape(new URLSearchParams({ q: query, page }).toString());
   const cards = rows.map((row) => {
     const target = path + '/' + row.id;
     if (type === 'users') return '<li class="panel admin-card"><h2><a href="' + target + '">' +
-      escape(row.username) + '</a></h2><p class="muted">#' + row.id + ' · ' +
-      (row.kind === 'test' ? '测试账号' : '参赛者') + ' · ' + (row.suspended ? '已暂停' : row.unlocked_at ? '已解锁' : '未解锁') +
+      escape(row.username) + '</a>' + (row.id === authorId ? ' <span class="author-badge">本站作者</span>' : '') +
+      '</h2><p class="muted">#' + row.id + ' · ' +
+      (row.kind === 'participant' ? '参赛者 · ' : '') + (row.suspended ? '已暂停' : row.unlocked_at ? '已解锁' : '未解锁') +
       '</p></li>';
     return '<li class="panel admin-card"><h2><a href="' + target + '">' + contentLabel(type, row) +
       '</a></h2><p class="muted">#' + row.id + ' · ' + escape(row.username || '调研种子') +
@@ -58,22 +59,22 @@ export function entries(type, { rows, query, number, more }) {
     (more ? '<a href="' + url(number + 1) + '">下一页</a>' : '') + '</nav>', type);
 }
 
-export function userForm({ user, fields = {}, demo, error }) {
+export function userForm({ user, fields = {}, error, usernameError, isSiteAuthor }) {
   const item = { ...user, ...fields };
-  const kind = item.kind || (demo ? 'test' : 'participant');
   const path = '/admin/users/' + (user ? user.id : 'new');
   return layout(user ? '编辑账号' : '新增账号', '<section class="panel"><form method="post" action="' + path + '">' +
-    tip(error) + (user ? '<p class="muted">账号 #' + user.id + ' · ' + (user.unlocked_at ? '已解锁' : '未解锁') + '</p>' : '') +
-    '<label>用户名<input name="username" required maxlength="48" value="' + escape(item.username) + '"></label>' +
-    '<label>账号类型<select name="kind"><option value="participant"' +
-    (kind === 'participant' ? ' selected' : '') + '>参赛者</option><option value="test"' +
-    (kind === 'test' ? ' selected' : '') + '>测试账号</option></select></label>' +
+    tip(error) + (user ? '<p class="muted">账号 #' + user.id + ' · ' + (user.unlocked_at ? '已解锁' : '未解锁') +
+      (isSiteAuthor ? ' <span class="author-badge">本站作者</span>' : '') + '</p>' : '') +
+    usernameField(item.username, { error: usernameError }) +
     (user ? '<label class="check"><input type="checkbox" name="suspended"' +
       (item.suspended ? ' checked' : '') + '> 暂停账号</label>' : '') +
     '<label>' + (user ? '新密码（留空保留现有密码）' : '初始密码') +
-    '<input type="password" name="password" minlength="6" maxlength="128" autocomplete="new-password"' +
+    '<input type="password" name="password" minlength="6" maxlength="128" placeholder="6–128 个字符" autocomplete="new-password"' +
     (user ? '' : ' required') + '></label><div class="admin-actions"><button>保存账号</button>' +
-    (user ? link(path + '/delete', '删除账号', 'subtle danger') : '') + '</div></form></section>', 'users');
+    (user ? link(path + '/delete', '删除账号', 'subtle danger') : '') + '</div></form>' +
+    (user ? '<div class="admin-actions admin-author-control">' +
+      (isSiteAuthor ? submit(path + '/clear-site-author', '取消本站作者')
+        : submit(path + '/site-author', '设为本站作者')) + '</div>' : '') + '</section>', 'users');
 }
 
 export function seedForm({ seed, fields, error }) {
@@ -107,9 +108,25 @@ export function confirmDelete(type, entry, impact) {
     link('/admin/' + type + '/' + entry.id, '取消') + '</div></section>', type);
 }
 
+export function registration(settings, fields = {}) {
+  const current = { ...settings, ...fields };
+  const remaining = Math.max(0, settings.account_limit - settings.registered_count);
+  const status = settings.paused ? '已暂停' : remaining ? '开放中' : '名额已满';
+  return layout('注册设置', '<section class="panel admin-card">' +
+    '<p><strong>' + status + '</strong> · 已占用 ' + settings.registered_count + ' 个名额 · 剩余 ' + remaining + ' 个</p>' +
+    '<form method="post" action="/admin/registration">' + tip(fields.error) +
+    '<label>当前邀请码<input name="invite_code" value="' + escape(current.invite_code) +
+    '" required maxlength="64" autocomplete="off"><small>同一个邀请码可重复使用。换码保存后，旧码立即失效。</small></label>' +
+    '<label>注册总量上限<input name="account_limit" type="number" value="' + escape(current.account_limit) +
+    '" required min="1" step="1"><small>每次注册成功占用一个名额。</small></label>' +
+    '<label class="check"><input type="checkbox" name="paused"' + (current.paused ? ' checked' : '') +
+    '> <span>暂停公开注册。已有账号仍可登录。</span></label>' +
+    '<button>保存注册设置</button></form></section>', 'registration');
+}
+
 export function data(counts, actions) {
   const details = [['participants', '参赛账号'], ['unlocked', '已解锁'], ['participant_posts', '现场帖子'],
-    ['participant_comments', '现场评论'], ['seeds', '调研种子'], ['test_accounts', '测试账号']];
+    ['participant_comments', '现场评论'], ['seeds', '调研种子']];
   return layout('数据库', '<div class="admin-list"><section class="panel admin-card"><h2>活动数据</h2>' +
     '<dl class="admin-counts">' + details.map(([key, label]) => '<div><dt>' + label + '</dt><dd>' +
       counts[key] + '</dd></div>').join('') + '</dl><div class="admin-actions">' +

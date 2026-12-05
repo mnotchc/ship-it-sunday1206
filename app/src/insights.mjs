@@ -12,15 +12,14 @@ const topics = [
     '引荐需要一些背景，也要给参与者选择公开信息的空间。原帖记录了关于信息和参与边界的讨论。'],
 ];
 
-function readInput(store, demo) {
+function readInput(store) {
   const posts = store.all(`SELECT p.id, p.title, p.body, COALESCE(u.kind, 'seed') AS source
     FROM posts p LEFT JOIN users u ON p.author_id = u.id WHERE ${visiblePost}
-    AND (p.author_id IS NULL OR u.kind = ?)
-    ORDER BY p.author_id IS NULL, p.updated_at DESC, p.id DESC LIMIT 45`, demo ? 'test' : 'participant');
+    ORDER BY p.author_id IS NULL, p.updated_at DESC, p.id DESC LIMIT 45`);
   for (const post of posts) {
     post.comments = store.all(`SELECT c.body FROM comments c JOIN users u ON c.author_id = u.id
-      WHERE c.post_id = ? AND c.hidden = 0 AND u.suspended = 0 AND u.kind = ?
-      ORDER BY c.id DESC LIMIT 6`, post.id, demo ? 'test' : 'participant').map(({ body }) => body);
+      WHERE c.post_id = ? AND c.hidden = 0 AND u.suspended = 0 AND u.kind = 'participant'
+      ORDER BY c.id DESC LIMIT 6`, post.id).map(({ body }) => body);
   }
   return posts;
 }
@@ -94,7 +93,7 @@ async function modelThemes(posts, config) {
   }
 }
 
-export function insightWorker(store, config, demo) {
+export function insightWorker(store, config) {
   const owner = randomUUID();
   let active = false;
   let stopped = false;
@@ -109,7 +108,7 @@ export function insightWorker(store, config, demo) {
         if (state.lease_until > now || state.retry_at > now || state.completed === state.revision) return null;
         store.run('UPDATE analysis SET lease_owner = ?, lease_until = ? WHERE id = 1',
           owner, now + config.timeout + 15_000);
-        return { revision: state.revision, posts: readInput(store, demo) };
+        return { revision: state.revision, posts: readInput(store) };
       });
       if (!lease) return;
       const mode = config.endpoint ? 'model' : 'rules';

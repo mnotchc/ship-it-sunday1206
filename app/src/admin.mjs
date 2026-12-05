@@ -6,6 +6,7 @@ import { adminFor, endAdminSession, startAdminSession } from './admin-auth.mjs';
 import { HttpError, readForm, redirect, send } from './http.mjs';
 import { exportData, stats } from './management-data.mjs';
 import { hashPassword, normalizedUsername, passwordMatches, rateLimiter, sameOrigin, usernameKey, validUsername } from './security.mjs';
+import { registrationSettings, siteAuthorId } from './storage.mjs';
 import * as ui from './admin-views.mjs';
 
 const pageSize = 25;
@@ -31,7 +32,8 @@ function list(store, type, url) {
     : store.all(contentQueries[type] + ' WHERE instr(lower(p.body), lower(?)) > 0 ' +
       (type === 'posts' ? 'OR instr(lower(p.title), lower(?)) > 0 ' : '') + 'ORDER BY p.id DESC LIMIT ? OFFSET ?',
     ...(type === 'posts' ? [query, query] : [query]), limit, offset);
-  return ui.entries(type, { rows: rows.slice(0, pageSize), query, number, more: rows.length > pageSize });
+  return ui.entries(type, { rows: rows.slice(0, pageSize), query, number, more: rows.length > pageSize,
+    authorId: type === 'users' ? siteAuthorId(store) : null });
 }
 
 function recordFor(store, type, id) {
@@ -46,29 +48,29 @@ async function saveUser(store, admin, user, fields) {
   const username = normalizedUsername(fields.username);
   const key = usernameKey(username);
   const password = fields.password || '';
-  if (!validUsername(username)) return '用户名需为 2–24 个字符。';
-  if (!['participant', 'test'].includes(fields.kind)) return '请选择账号类型。';
+  if (!validUsername(username)) return { usernameError: '用户名需为 1–24 个字符。' };
   if ((!user || password) && (Array.from(password).length < 6 || password.length > 128)) {
-    return '账号密码需要 6–128 个字符。';
+    return { error: '账号密码需要 6–128 个字符。' };
   }
   const hash = password ? await hashPassword(password) : null;
   return store.transaction(() => {
     const duplicate = store.get('SELECT id FROM users WHERE username_key = ?', key);
-    if (duplicate && duplicate.id !== user?.id) return '用户名已被使用，请换一个。';
+    if (duplicate && duplicate.id !== user?.id) return { usernameError: '用户名已被使用，请换一个。' };
     if (user) {
       const previous = recordFor(store, 'users', user.id);
       const suspended = fields.suspended === 'on' ? 1 : 0;
-      store.run(`UPDATE users SET username = ?, username_key = ?, kind = ?, suspended = ?,
-        password_hash = COALESCE(?, password_hash) WHERE id = ?`, username, key, fields.kind, suspended, hash, user.id);
+      store.run(`UPDATE users SET username = ?, username_key = ?, suspended = ?,
+        password_hash = COALESCE(?, password_hash) WHERE id = ?`, username, key, suspended, hash, user.id);
       if (suspended || hash) store.run('DELETE FROM sessions WHERE user_id = ?', user.id);
-      if (previous.kind !== fields.kind || previous.suspended !== suspended) store.changed(true);
+      if (previous.suspended !== suspended) store.changed(true);
       audit(store, admin, hash ? '修改账号并重设密码' : '修改账号', user.id);
     } else {
-      const { lastInsertRowid } = store.run(`INSERT INTO users (username, username_key, password_hash, kind, created_at)
-        VALUES (?, ?, ?, ?, ?)`, username, key, hash, fields.kind, Date.now());
+      const { lastInsertRowid } = store.run(`INSERT INTO users
+        (username, username_key, password_hash, created_at, counts_toward_registration)
+        VALUES (?, ?, ?, ?, 0)`, username, key, hash, Date.now());
       audit(store, admin, '新增账号', lastInsertRowid);
     }
-    return '';
+    return {};
   });
 }
 
@@ -140,7 +142,7 @@ function attachment(response, bytes, extension, type) {
   response.end(bytes);
 }
 
-export function adminRouter(store, publicOrigin, demo = false) {
+export function adminRouter(store, publicOrigin) {
   const secure = Boolean(publicOrigin);
   const limit = rateLimiter();
   let backupRunning = false;
@@ -177,6 +179,26 @@ export function adminRouter(store, publicOrigin, demo = false) {
       return redirect(response, '/admin/login');
     }
     if (!post && path === '/admin') return redirect(response, '/admin/users');
+    if (path === '/admin/registration') {
+      const settings = registrationSettings(store);
+      if (!post) return send(response, 200, ui.registration(settings));
+      const invite = (fields.invite_code || '').trim();
+      const cap = Number(fields.account_limit);
+      const paused = fields.paused === 'on' ? 1 : 0;
+      const submitted = { invite_code: invite, account_limit: fields.account_limit, paused };
+      if (!invite || invite.length > 64 || /[\r\n]/.test(invite)) {
+        return send(response, 422, ui.registration(settings, { ...submitted, error: '邀请码须为 1–64 个字符。' }));
+      }
+      if (!Number.isSafeInteger(cap) || cap < 1) {
+        return send(response, 422, ui.registration(settings, { ...submitted, error: '注册总量上限须为正整数。' }));
+      }
+      store.transaction(() => {
+        store.run('UPDATE registration_settings SET invite_code = ?, paused = ?, account_limit = ? WHERE id = 1',
+          invite, paused, cap);
+        audit(store, admin, '更新注册设置');
+      });
+      return redirect(response, path);
+    }
     if (!post && path === '/admin/data') {
       const actions = store.all('SELECT username, action, target_id, created_at FROM admin_actions ORDER BY id DESC LIMIT 12');
       return send(response, 200, ui.data(stats(store), actions));
@@ -198,7 +220,7 @@ export function adminRouter(store, publicOrigin, demo = false) {
         backupRunning = false;
       }
     }
-    const match = /^\/admin\/(users|posts|comments)(?:\/(new|[1-9]\d*)(?:\/(edit|hide|restore|delete))?)?$/.exec(path);
+    const match = /^\/admin\/(users|posts|comments)(?:\/(new|[1-9]\d*)(?:\/(edit|hide|restore|delete|site-author|clear-site-author))?)?$/.exec(path);
     if (!match) throw new HttpError(404, '找不到这个后台页面。');
     const [, type, key, action] = match;
     if (!key && !post) return send(response, 200, list(store, type, url));
@@ -207,11 +229,22 @@ export function adminRouter(store, publicOrigin, demo = false) {
     }
     const item = key === 'new' ? null : recordFor(store, type, Number(key));
     if (type === 'users' && !action) {
-      const error = post ? await saveUser(store, admin, item, fields) : '';
-      if (post && !error) return redirect(response, '/admin/users');
-      return send(response, error ? 422 : 200, ui.userForm({ user: item, fields: post ? {
-        username: fields.username, kind: fields.kind, suspended: fields.suspended === 'on',
-      } : {}, demo, error }));
+      const result = post ? await saveUser(store, admin, item, fields) : {};
+      const failed = result.error || result.usernameError;
+      if (post && !failed) return redirect(response, '/admin/users');
+      return send(response, failed ? 422 : 200, ui.userForm({ user: item, fields: post ? {
+        username: fields.username, suspended: fields.suspended === 'on',
+      } : {}, isSiteAuthor: item?.id === siteAuthorId(store), ...result }));
+    }
+    if (post && type === 'users' && (action === 'site-author' || action === 'clear-site-author')) {
+      store.transaction(() => {
+        const changed = action === 'site-author'
+          ? store.run('UPDATE event_settings SET site_author_id = ? WHERE id = 1 AND EXISTS (SELECT 1 FROM users WHERE id = ?)',
+            item.id, item.id)
+          : store.run('UPDATE event_settings SET site_author_id = NULL WHERE id = 1 AND site_author_id = ?', item.id);
+        if (changed.changes) audit(store, admin, action === 'site-author' ? '设置本站作者' : '取消本站作者', item.id);
+      });
+      return redirect(response, '/admin/users/' + item.id);
     }
     if (type === 'posts' && (!item || action === 'edit')) {
       if (item?.author_id) throw new HttpError(403, '只有调研种子可以在后台编辑。');

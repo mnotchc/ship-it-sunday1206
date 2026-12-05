@@ -3,6 +3,10 @@ import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { seeds, seedOrder } from './seeds.mjs';
 
+export function databasePath(local, env = process.env) {
+  return local ? env.LOCAL_DATABASE_PATH || './data/demo.sqlite' : env.DATABASE_PATH || './data/encounter.sqlite';
+}
+
 export function openStore(path) {
   if (path !== ':memory:') mkdirSync(dirname(resolve(path)), { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(path);
@@ -122,25 +126,67 @@ export function openStore(path) {
       `);
     });
   }
+  if (store.get('PRAGMA user_version').user_version === 2) {
+    store.transaction(() => {
+      if (store.get('PRAGMA user_version').user_version !== 2) return;
+      db.exec(`
+        CREATE TABLE registration_settings (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          invite_code TEXT NOT NULL DEFAULT 'shipit001',
+          paused INTEGER NOT NULL DEFAULT 0,
+          account_limit INTEGER NOT NULL DEFAULT 130 CHECK (account_limit > 0),
+          registered_count INTEGER NOT NULL DEFAULT 0
+        );
+        INSERT INTO registration_settings (id, registered_count) SELECT 1, COUNT(*) FROM users;
+        PRAGMA user_version = 3;
+      `);
+    });
+  }
+  if (store.get('PRAGMA user_version').user_version === 3) {
+    store.transaction(() => {
+      if (store.get('PRAGMA user_version').user_version !== 3) return;
+      db.exec(`
+        ALTER TABLE event_settings ADD COLUMN site_author_id INTEGER REFERENCES users(id) ON DELETE SET NULL;
+        PRAGMA user_version = 4;
+      `);
+    });
+  }
+  if (store.get('PRAGMA user_version').user_version === 4) {
+    store.transaction(() => {
+      if (store.get('PRAGMA user_version').user_version !== 4) return;
+      db.exec(`
+        ALTER TABLE users ADD COLUMN counts_toward_registration INTEGER NOT NULL DEFAULT 1;
+        CREATE TRIGGER count_new_registration AFTER INSERT ON users
+          WHEN NEW.counts_toward_registration = 1
+        BEGIN
+          UPDATE registration_settings SET registered_count = registered_count + 1 WHERE id = 1;
+        END;
+        PRAGMA user_version = 5;
+      `);
+    });
+  }
   return store;
 }
 
 export const postFields = `p.*, u.username, COALESCE(u.kind, 'seed') AS source,
   (SELECT COUNT(*) FROM comments c JOIN users cu ON c.author_id = cu.id
-    WHERE c.post_id = p.id AND c.hidden = 0 AND cu.suspended = 0) AS comment_count`;
-export const visiblePost = 'p.hidden = 0 AND (p.author_id IS NULL OR u.suspended = 0)';
+    WHERE c.post_id = p.id AND c.hidden = 0 AND cu.suspended = 0 AND cu.kind = 'participant') AS comment_count`;
+export const visiblePost = "p.hidden = 0 AND (p.author_id IS NULL OR (u.suspended = 0 AND u.kind = 'participant'))";
 
-export function eventSettings(store, demo = false) {
+export function registrationSettings(store) {
+  return store.get('SELECT invite_code, paused, account_limit, registered_count FROM registration_settings WHERE id = 1');
+}
+
+export function siteAuthorId(store) {
+  return store.get('SELECT site_author_id FROM event_settings WHERE id = 1').site_author_id;
+}
+
+export function eventSettings(store) {
   return {
     phase: '活动交流',
     locationEnabled: true,
     locationEndsAt: '',
-    map: demo
-      ? { name: '示例桌位图', rows: [
-          [{ id: 'A1', label: 'A 区 1 桌' }, null, { id: 'B1', label: 'B 区 1 桌' }],
-          [{ id: 'A2', label: 'A 区 2 桌' }, null, { id: 'B2', label: 'B 区 2 桌' }],
-        ] }
-      : { name: '会场桌位', rows: [] },
+    map: { name: '会场桌位', rows: [] },
     ...JSON.parse(store.get('SELECT config FROM event_settings WHERE id = 1').config),
   };
 }
@@ -165,7 +211,6 @@ export function importSeeds(store, replace = false) {
       `prd-${number}`, title, body, publishedAt, now, Number(replace)).changes;
     }
     if (count) store.changed(replace);
-    store.run('UPDATE event_settings SET seeds_initialized = 1 WHERE id = 1');
     return count;
   });
 }

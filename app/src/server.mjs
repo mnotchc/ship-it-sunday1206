@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
-import { openStore, importSeeds, eventSettings, locationsOpen, postFields, visiblePost } from './storage.mjs';
+import { openStore, databasePath, eventSettings, locationsOpen, postFields, visiblePost, registrationSettings,
+  siteAuthorId } from './storage.mjs';
 import { insightWorker, loadInsights } from './insights.mjs';
 import { createSession, dropSession, userFor, getToken, hashPassword, passwordMatches, sameOrigin, rateLimiter,
   normalizedUsername, usernameKey, validUsername } from './security.mjs';
@@ -9,15 +10,13 @@ import { adminRouter } from './admin.mjs';
 import * as views from './views.mjs';
 
 const env = process.env;
-const demo = process.argv.includes('--demo');
-const host = demo ? '127.0.0.1' : env.HOST || '127.0.0.1';
-const port = Number(env.PORT || (demo ? 8786 : 8080));
-const publicOrigin = !demo && env.PUBLIC_BASE_URL ? new URL(env.PUBLIC_BASE_URL).origin : '';
-const inviteCode = demo ? 'encounter-demo' : env.EVENT_INVITE_CODE?.trim();
+const local = process.argv.includes('--local');
+const host = env.HOST || '127.0.0.1';
+const port = Number(env.PORT || (local ? 8786 : 8080));
+const publicOrigin = env.PUBLIC_BASE_URL ? new URL(env.PUBLIC_BASE_URL).origin : '';
 const min = Number(env.FIRST_POST_MIN_CHARS || 50);
-const interval = Number(env.AI_REFRESH_INTERVAL_SECONDS || (demo ? 8 : 60)) * 1000;
+const interval = Number(env.AI_REFRESH_INTERVAL_SECONDS || 60) * 1000;
 const timeout = Number(env.AI_TIMEOUT_SECONDS || 25) * 1000;
-if (!inviteCode && !demo) throw new Error('请先设置 EVENT_INVITE_CODE。');
 if (publicOrigin && (!publicOrigin.startsWith('https://') || host !== '127.0.0.1')) {
   throw new Error('公网模式需要 HTTPS 地址，应用需监听 127.0.0.1。');
 }
@@ -25,7 +24,7 @@ if (!Number.isInteger(min) || min < 1 || min > 4000) throw new Error('首次投�
 if (!Number.isFinite(interval) || !Number.isFinite(timeout) || interval < 1000 || timeout < 100 ||
     interval > 600_000 || timeout > 120_000) throw new Error('AI 更新间隔或超时设置超出范围。');
 const modelConfig = { interval, timeout };
-if (!demo && [env.LLM_BASE_URL, env.LLM_API_KEY, env.LLM_MODEL].some(Boolean)) {
+if ([env.LLM_BASE_URL, env.LLM_API_KEY, env.LLM_MODEL].some(Boolean)) {
   if (![env.LLM_BASE_URL, env.LLM_API_KEY, env.LLM_MODEL].every(Boolean)) {
     throw new Error('请同时设置 LLM_BASE_URL、LLM_API_KEY 和 LLM_MODEL。');
   }
@@ -34,11 +33,10 @@ if (!demo && [env.LLM_BASE_URL, env.LLM_API_KEY, env.LLM_MODEL].some(Boolean)) {
   modelConfig.model = env.LLM_MODEL;
 }
 
-const store = openStore(demo ? env.DEMO_DATABASE_PATH || './data/demo.sqlite' : env.DATABASE_PATH || './data/encounter.sqlite');
-if (demo && !store.get('SELECT seeds_initialized FROM event_settings WHERE id = 1').seeds_initialized) importSeeds(store);
-const stopInsights = insightWorker(store, modelConfig, demo);
+const store = openStore(databasePath(local, env));
+const stopInsights = insightWorker(store, modelConfig);
 const limit = rateLimiter();
-const admin = adminRouter(store, publicOrigin, demo);
+const admin = adminRouter(store, publicOrigin);
 const assets = new Map([
   ['/assets/app.css', ['text/css', 'app.css']],
   ['/assets/app.js', ['text/javascript', 'app.js']],
@@ -66,7 +64,7 @@ function getPost(id, ownerId = null) {
 
 function getComments(id) {
   return store.all('SELECT c.*, u.username, u.kind FROM comments c JOIN users u ON c.author_id = u.id ' +
-    'WHERE c.post_id = ? AND c.hidden = 0 AND u.suspended = 0 ORDER BY c.id', id);
+    "WHERE c.post_id = ? AND c.hidden = 0 AND u.suspended = 0 AND u.kind = 'participant' ORDER BY c.id", id);
 }
 
 function postFieldsFrom(fields, minimum = 1) {
@@ -86,7 +84,7 @@ function insertPost(user, { title, body }, unlock = false) {
       now, user.id).changes) return;
     const result = store.run('INSERT INTO posts (author_id, title, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?)',
       user.id, title, body, now, now);
-    if (demo || user.kind === 'participant') store.changed();
+    if (user.kind === 'participant') store.changed();
     return result.lastInsertRowid;
   });
 }
@@ -104,11 +102,14 @@ async function authPage(request, response, context, url, fields, post) {
   const register = url.pathname !== '/login';
   const next = safeNext(fields?.next || url.searchParams.get('next'));
   if (context.user) return redirect(response, context.user.unlocked_at ? next || '/square' : withNext('/contribute', next));
-  const invite = fields?.invite ?? url.searchParams.get('invite') ?? (demo ? inviteCode : '');
+  const invite = fields?.invite?.trim() || '';
+  const registration = register ? registrationSettings(store) : null;
+  const unavailable = registration && registrationUnavailable(registration);
   const posts = seedPreview();
-  const show = (error = '', status = 200) => send(response, status, views.welcome(context, {
-    register, invite, next, posts, error, username: fields?.username,
-  }));
+  const show = (error = '', status = 200, { blocked = unavailable?.message, usernameError } = {}) =>
+    send(response, status, views.welcome(context, {
+      register, invite, next, posts, error, blocked, username: fields?.username, usernameError,
+    }));
   if (!post) {
     if (getToken(request)) dropSession(store, request, response, Boolean(publicOrigin));
     return show(url.searchParams.has('expired') ? '登录状态已过期，请重新登录。' : '');
@@ -117,18 +118,28 @@ async function authPage(request, response, context, url, fields, post) {
   const key = usernameKey(username);
   const password = fields.password || '';
   if (register) {
-    if (invite.trim() !== inviteCode) return show('活动邀请码不正确。', 422);
+    if (unavailable) return show('', unavailable.status);
+    if (invite !== registration.invite_code) return show('活动邀请码不正确。', 422);
     if (!fields.consent) return show('请阅读并确认使用说明。', 422);
     if (!validUsername(username)) {
-      return show('用户名需为 2–24 个字符，可用文字、数字、空格、下划线及连字符。', 422);
+      return show('', 422, { usernameError: '用户名需为 1–24 个字符。' });
     }
     if (Array.from(password).length < 6 || password.length > 128) return show('密码需要 6–128 个字符。', 422);
     const passwordHash = await hashPassword(password);
-    const user = store.get('INSERT INTO users (username, username_key, password_hash, kind, created_at) ' +
-      'VALUES (?, ?, ?, ?, ?) ON CONFLICT(username_key) DO NOTHING RETURNING id',
-    username, key, passwordHash, demo ? 'test' : 'participant', Date.now());
-    if (!user) return show('用户名已被使用，请换一个。', 409);
-    createSession(store, response, user.id, Boolean(publicOrigin));
+    const result = store.transaction(() => {
+      const current = registrationSettings(store);
+      const blocked = registrationUnavailable(current);
+      if (blocked) return { blocked };
+      if (invite !== current.invite_code) return { wrongInvite: true };
+      const user = store.get('INSERT INTO users (username, username_key, password_hash, created_at) ' +
+        'VALUES (?, ?, ?, ?) ON CONFLICT(username_key) DO NOTHING RETURNING id',
+      username, key, passwordHash, Date.now());
+      return { user };
+    });
+    if (result.blocked) return show('', result.blocked.status, { blocked: result.blocked.message });
+    if (result.wrongInvite) return show('活动邀请码不正确。', 422);
+    if (!result.user) return show('', 409, { usernameError: '用户名已被使用，请换一个。' });
+    createSession(store, response, result.user.id, Boolean(publicOrigin));
     return redirect(response, withNext('/contribute', next));
   }
   if (!username || !password || password.length > 128) return show('用户名或密码不正确。', 401);
@@ -138,6 +149,14 @@ async function authPage(request, response, context, url, fields, post) {
   }
   createSession(store, response, user.id, Boolean(publicOrigin));
   return redirect(response, user.unlocked_at ? next || '/square' : withNext('/contribute', next));
+}
+
+function registrationUnavailable(settings) {
+  if (settings.paused) return { status: 403, message: '注册已暂停，已有账号仍可登录。' };
+  if (settings.registered_count >= settings.account_limit) {
+    return { status: 409, message: '注册名额已满，已有账号仍可登录。' };
+  }
+  return null;
 }
 
 async function route(request, response, context) {
@@ -197,7 +216,8 @@ async function route(request, response, context) {
     return redirect(response, withNext('/contribute', safeNext(path)));
   }
 
-  const event = eventSettings(store, demo);
+  const event = eventSettings(store);
+  context.siteAuthorId = siteAuthorId(store);
   if (!post && path === '/square') {
     const search = (url.searchParams.get('q') || '').trim().slice(0, 120);
     const requestedPage = Number(url.searchParams.get('page'));
@@ -231,7 +251,7 @@ async function route(request, response, context) {
         if (action === 'delete') store.run('DELETE FROM posts WHERE id = ? AND author_id = ?', current.id, user.id);
         else store.run('UPDATE posts SET title = ?, body = ?, updated_at = ? WHERE id = ? AND author_id = ?',
           input.title, input.body, Date.now(), current.id, user.id);
-        if (demo || user.kind === 'participant') store.changed(true);
+        if (user.kind === 'participant') store.changed(true);
       });
       return redirect(response, action === 'delete' ? '/square' : '/posts/' + current.id);
     }
@@ -244,7 +264,7 @@ async function route(request, response, context) {
         const now = Date.now();
         store.run('INSERT INTO comments (post_id, author_id, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?)',
           current.id, user.id, body, now, now);
-        if (demo || user.kind === 'participant') store.changed();
+        if (user.kind === 'participant') store.changed();
       });
       return redirect(response, '/posts/' + current.id + '#comments');
     }
@@ -256,7 +276,7 @@ async function route(request, response, context) {
     if (comment.author_id !== user.id) throw new HttpError(403, '只能删除自己的评论。');
     store.transaction(() => {
       store.run('DELETE FROM comments WHERE id = ? AND author_id = ?', comment.id, user.id);
-      if (demo || user.kind === 'participant') store.changed(true);
+      if (user.kind === 'participant') store.changed(true);
     });
     return redirect(response, url.searchParams.get('from') === 'me' ? '/me' : '/posts/' + comment.post_id + '#comments');
   }
@@ -267,14 +287,19 @@ async function route(request, response, context) {
   const personMatch = /^\/people\/(\d+)$/.exec(path);
   if (!post && (path === '/people' || personMatch)) {
     const live = locationsOpen(event);
-    const members = store.all('SELECT id, username, kind, badge, location, desk, availability, ' +
-      'location_visible, location_updated_at FROM users WHERE kind = ? AND unlocked_at IS NOT NULL ' +
-      'AND suspended = 0 ORDER BY username_key', demo ? 'test' : 'participant');
+    const memberQuery = 'SELECT id, username, kind, badge, location, desk, availability, ' +
+      "location_visible, location_updated_at FROM users WHERE unlocked_at IS NOT NULL AND suspended = 0 AND kind = 'participant'";
     if (personMatch) {
-      const person = members.find((member) => member.id === Number(personMatch[1]));
+      const id = Number(personMatch[1]);
+      const person = store.get(memberQuery + ' AND id = ?', id);
       if (!person) throw new HttpError(404, '这位成员当前不可见。');
-      return send(response, 200, views.people(context, { event, locationOpen: live, person }));
+      const authorPosts = id === context.siteAuthorId
+        ? store.all('SELECT ' + postFields + ' FROM posts p JOIN users u ON p.author_id = u.id ' +
+          'WHERE p.author_id = ? AND ' + visiblePost + ' ORDER BY p.created_at DESC, p.id DESC', id)
+        : null;
+      return send(response, 200, views.people(context, { event, locationOpen: live, person, authorPosts }));
     }
+    const members = store.all(memberQuery + ' ORDER BY username_key');
     const search = (url.searchParams.get('q') || '').trim().slice(0, 120);
     const key = search.normalize('NFKC').toLowerCase();
     const desks = new Map(event.map.rows.flat().filter(Boolean).map(({ id, label }) => [id, label]));
@@ -314,7 +339,7 @@ const server = createServer(async (request, response) => {
   response.setHeader('X-Content-Type-Options', 'nosniff');
   response.setHeader('Referrer-Policy', 'same-origin');
   response.setHeader('Content-Security-Policy', "default-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
-  const context = { demo, contact: env.CONTACT_TEXT };
+  const context = { contact: env.CONTACT_TEXT };
   try {
     context.user = userFor(store, request);
     await route(request, response, context);

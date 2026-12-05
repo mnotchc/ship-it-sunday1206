@@ -10,6 +10,13 @@ const timeFormat = new Intl.DateTimeFormat('zh-CN', {
 export const time = (stamp) => timeFormat.format(stamp);
 const notice = (error) => error ? '<p class="notice error" role="alert">' + escape(error) + '</p>' : '';
 
+export function usernameField(username, { error, login = false } = {}) {
+  return '<label>用户名<input name="username" required maxlength="48" autocomplete="username" ' +
+    'placeholder="' + (login ? '输入注册时的用户名' : '1–24 个字符，用户名不可重复') + '" value="' +
+    escape(username) + '"' + (error ? ' aria-invalid="true" aria-describedby="username-error">' +
+      '<small class="field-error" id="username-error" role="alert">' + escape(error) + '</small>' : '>') + '</label>';
+}
+
 function richText(value) {
   return value.split(/(https?:\/\/[^\s<>"'，。！？、；：）】》]+)/gi).map((part, index) => {
     if (index % 2 === 0) return escape(part);
@@ -54,16 +61,21 @@ function privacy(context) {
 }
 
 function sourceLabel(source) {
-  return source === 'seed' ? '<span class="tag seed">调研种子</span>'
-    : source === 'test' ? '<span class="tag">测试内容</span>' : '';
+  return source === 'seed' ? '<span class="tag seed">调研种子</span>' : '';
 }
 
 function authorLabel(post) {
   return post.source === 'seed' ? '赛前调研' : escape(post.username);
 }
 
-function findLink(context, id, source) {
-  return id && (source === 'participant' || context.demo)
+function siteAuthorBadge(context, id, linked = true) {
+  if (!id || id !== context.siteAuthorId) return '';
+  return linked ? '<a class="author-badge" href="/people/' + id +
+    '" aria-label="查看本站作者的会场位置和帖子">本站作者</a>' : '<span class="author-badge">本站作者</span>';
+}
+
+function findLink(id, source) {
+  return id && source === 'participant'
     ? '<a class="person-link" href="/people/' + id + '">找 TA <span aria-hidden="true">↗</span></a>' : '';
 }
 
@@ -77,26 +89,25 @@ function preview(posts) {
     '<p>' + escape(brief(post.body, 105)) + '</p></article>').join('') + '</section>';
 }
 
-export function welcome(context, { register, invite, next, posts, error, username = '' }) {
+export function welcome(context, { register, invite, next, posts, error, blocked, username, usernameError }) {
   const alternate = new URLSearchParams();
-  if (invite) alternate.set('invite', invite);
   if (next) alternate.set('next', next);
   const query = alternate.size ? '?' + escape(alternate.toString()) : '';
   const form = '<section class="panel auth"><div class="auth-tabs">' +
     '<a href="/register' + query + '"' + (register ? ' aria-current="page"' : '') + '>注册</a>' +
     '<a href="/login' + query + '"' + (!register ? ' aria-current="page"' : '') + '>登录</a></div>' +
+    (blocked ? '<p class="notice" role="status">' + escape(blocked) + '</p>' :
     '<form method="post" action="' + (register ? '/register' : '/login') + '">' + notice(error) +
     '<input type="hidden" name="next" value="' + escape(next) + '">' +
-    (register ? '<label>活动邀请码<input name="invite" required maxlength="128" value="' + escape(invite) +
+    (register ? '<label>活动邀请码<input name="invite" required maxlength="64" value="' + escape(invite) +
       '" autocomplete="off"></label>' : '') +
-    '<label>用户名<input name="username" required maxlength="48" autocomplete="username" value="' +
-    escape(username) + '"></label>' +
-    '<label>密码<input name="password" type="password" required maxlength="128" ' +
-    (register ? 'minlength="6" autocomplete="new-password"><small>至少 6 位，请使用独立密码。</small>'
+    usernameField(username, { error: usernameError, login: !register }) +
+    '<label>密码<input name="password" type="password" required maxlength="128" placeholder="6–128 个字符" ' +
+    (register ? 'minlength="6" autocomplete="new-password">'
       : 'autocomplete="current-password">') + '</label>' +
     (register ? '<label class="check"><input type="checkbox" name="consent" required>' +
       '<span>我已阅读并同意使用说明与数据用途。</span></label><p class="fine">' + privacy(context) + '</p>' : '') +
-    '<button>' + (register ? '加入活动' : '进入广场') + '</button></form></section>';
+    '<button>' + (register ? '加入活动' : '进入广场') + '</button></form>') + '</section>';
   return page(context, register ? '注册' : '登录', '<div class="welcome-grid"><section class="welcome-copy">' +
     '<div class="event-line">12 月 6 日 · AI Hacker House</div>' +
     '<h1>现场这么多人，<br>你想和谁<span>聊一聊？</span></h1>' +
@@ -144,11 +155,12 @@ export function contribute(context, { posts, min, fields, error, next }) {
 
 function postCard(context, post) {
   return '<article class="panel post-card"><div class="post-meta"><span>' + authorLabel(post) +
-    '</span>' + sourceLabel(post.source) + '<time>' + time(post.created_at) + '</time></div>' +
+    '</span>' + siteAuthorBadge(context, post.author_id) + sourceLabel(post.source) +
+    '<time>' + time(post.created_at) + '</time></div>' +
     '<h2><a href="/posts/' + post.id + '">' + postTitle(post) + '</a></h2>' +
     '<p class="post-body">' + escape(brief(post.body, 175)) + '</p><div class="post-actions">' +
     '<a class="muted" href="/posts/' + post.id + '#comments">评论 ' + post.comment_count + '</a>' +
-    findLink(context, post.author_id, post.source) + '</div></article>';
+    findLink(post.author_id, post.source) + '</div></article>';
 }
 
 export function square(context, { posts, search, pageNumber, hasMore, phase }) {
@@ -181,18 +193,19 @@ function removeForm(action, label) {
 export function postDetail(context, { post, comments, error, fields = {} }) {
   return page(context, post.title || '帖子详情',
     '<a class="back" href="/square">← 广场</a><article class="panel detail">' +
-    '<div class="post-meta"><span>' + authorLabel(post) + '</span>' + sourceLabel(post.source) +
+    '<div class="post-meta"><span>' + authorLabel(post) + '</span>' + siteAuthorBadge(context, post.author_id) + sourceLabel(post.source) +
     '<time>' + time(post.created_at) + '</time></div>' +
     (post.title ? '<h1>' + escape(post.title) + '</h1>' : '') +
     '<div class="post-body">' + richText(post.body) + '</div><div class="post-actions">' +
-    findLink(context, post.author_id, post.source) +
+    findLink(post.author_id, post.source) +
     (post.author_id === context.user.id ? '<a href="/posts/' + post.id + '/edit">编辑</a>' +
       removeForm('/posts/' + post.id + '/delete', '删除帖子') : '') + '</div></article>' +
     '<section id="comments" class="panel comments"><h2>评论 <span class="muted">' + comments.length + '</span></h2>' +
     (comments.length ? comments.map((comment) => '<article class="comment"><div class="post-meta"><span>' +
-      escape(comment.username) + '</span>' + sourceLabel(comment.kind) + '<time>' + time(comment.created_at) +
+      escape(comment.username) + '</span>' + siteAuthorBadge(context, comment.author_id) + sourceLabel(comment.kind) +
+      '<time>' + time(comment.created_at) +
       '</time></div><p class="post-body">' + richText(comment.body) + '</p><div class="post-actions">' +
-      findLink(context, comment.author_id, comment.kind) +
+      findLink(comment.author_id, comment.kind) +
       (comment.author_id === context.user.id ? removeForm('/comments/' + comment.id + '/delete', '删除评论') : '') +
       '</div></article>').join('') : '<p class="muted">还没有评论。</p>') +
     '<form method="post" action="/posts/' + post.id + '/comments">' + notice(error) +
@@ -254,16 +267,19 @@ function personDetails(person, locationOpen, desks) {
     (person.location_updated_at ? '<p class="muted">本人更新于 ' + time(person.location_updated_at) + '</p>' : '');
 }
 
-export function people(context, { event, locationOpen, people, search, person }) {
+export function people(context, { event, locationOpen, people, search, person, authorPosts }) {
   const desks = event.map.rows.flat().filter(Boolean);
   if (person) {
     const canSeeDesk = locationOpen && person.location_visible && desks.some(({ id }) => id === person.desk);
     return page(context, '找 ' + person.username, '<a class="back" href="/people">← 找人</a>' +
-      heading('找 ' + escape(person.username), '会场成员') +
+      heading('找 ' + escape(person.username) + siteAuthorBadge(context, person.id, false), '会场成员') +
       '<section class="panel person">' + personDetails(person, locationOpen, desks) +
       (locationOpen && person.location_visible && person.availability === 'busy' ?
         '<p class="notice">对方现在可能在忙，晚一点再去找 TA 吧。</p>' : '') +
-      (canSeeDesk ? deskMap(event.map, person.desk, false) : '') + '</section>', '/people');
+      (canSeeDesk ? deskMap(event.map, person.desk, false) : '') + '</section>' +
+      (authorPosts ? '<section class="author-posts"><h2>作者的帖子</h2>' +
+        (authorPosts.length ? '<div class="post-stack">' + authorPosts.map((post) => postCard(context, post)).join('') + '</div>'
+          : '<p class="panel empty">暂无公开帖子。</p>') + '</section>' : ''), '/people');
   }
   const markers = new Map();
   if (locationOpen) for (const member of people) {
@@ -277,7 +293,8 @@ export function people(context, { event, locationOpen, people, search, person })
     (locationOpen ? '<section class="panel person">' + deskMap(event.map, '', false, markers) + '</section>' :
       '<p class="notice">活动位置展示已关闭。</p>') +
     '<ul class="people-list">' + (people.length ? people.map((member) => '<li class="panel person"><h2><a href="/people/' +
-      member.id + '">' + escape(member.username) + '</a></h2>' + sourceLabel(member.kind) +
+      member.id + '">' + escape(member.username) + '</a>' + siteAuthorBadge(context, member.id) +
+      '</h2>' +
       personDetails(member, locationOpen, desks) + '</li>').join('') : '<li class="panel empty">没有找到会场成员。</li>') +
     '</ul>', '/people');
 }
@@ -285,7 +302,8 @@ export function people(context, { event, locationOpen, people, search, person })
 export function me(context, { event, locationOpen, posts, comments, error, fields }) {
   const user = { ...context.user, ...fields };
   const desk = event.map.rows.flat().some((item) => item?.id === user.desk) ? user.desk : '';
-  return page(context, '我的', heading(escape(context.user.username), '已解锁广场与 AI 洞察') +
+  return page(context, '我的', heading(escape(context.user.username) + siteAuthorBadge(context, context.user.id),
+    '已解锁广场与 AI 洞察') +
     '<section class="panel profile" id="location"><h2>会场位置</h2>' +
     '<p class="muted">位置和编号都可选填。开启公开后，已解锁的会场成员可以查看。</p>' +
     (!locationOpen ? '<p class="notice">活动位置展示已关闭。</p>' : '') +

@@ -61,7 +61,8 @@ export function usernameKey(username) {
 }
 
 export function validUsername(username) {
-  return /^[\p{L}\p{N}][\p{L}\p{M}\p{N}_ -]{1,23}$/u.test(username);
+  const length = Array.from(username).length;
+  return length >= 1 && length <= 24 && !/\p{Cc}/u.test(username);
 }
 
 export function sameOrigin(request, publicOrigin) {

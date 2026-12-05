@@ -1,16 +1,15 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { backup } from 'node:sqlite';
-import { openStore, eventSettings, importSeeds } from './storage.mjs';
+import { openStore, databasePath, eventSettings, importSeeds } from './storage.mjs';
 import { stats, exportData, postExportFields, commentExportFields } from './management-data.mjs';
 import { setAdminAccount } from './admin-auth.mjs';
 import { readSecret } from './terminal.mjs';
 
 const args = process.argv.slice(2);
-const demo = args[0] === '--demo';
-const [command, first, second, third] = demo ? args.slice(1) : args;
-const dbPath = demo ? process.env.DEMO_DATABASE_PATH || './data/demo.sqlite'
-  : process.env.DATABASE_PATH || './data/encounter.sqlite';
+const local = args[0] === '--local';
+const [command, first, second, third] = local ? args.slice(1) : args;
+const dbPath = databasePath(local);
 const store = command ? openStore(dbPath) : null;
 const print = (value) => console.log(JSON.stringify(value, null, 2));
 
@@ -52,8 +51,7 @@ function changeAccount(action, userId) {
   store.transaction(() => {
     const record = store.get('SELECT id FROM users WHERE id = ?', userId);
     if (!record) throw new Error('没有找到该账号。');
-    if (action === 'test') store.run("UPDATE users SET kind = 'test' WHERE id = ?", userId);
-    else store.run('UPDATE users SET suspended = ? WHERE id = ?', action === 'suspend' ? 1 : 0, userId);
+    store.run('UPDATE users SET suspended = ? WHERE id = ?', action === 'suspend' ? 1 : 0, userId);
     if (action === 'suspend') store.run('DELETE FROM sessions WHERE user_id = ?', userId);
     store.changed(true);
   });
@@ -110,7 +108,6 @@ async function main() {
     }
     case 'suspend':
     case 'restore':
-    case 'test':
       changeAccount(command, id(first));
       return print({ updated: id(first) });
     case 'config': {
@@ -151,7 +148,7 @@ async function main() {
     default:
       console.log('命令：admin-set <用户名> | users | posts | comments | stats | seed [--replace] | seed-add <标题> <文件> | ' +
         'seed-edit <ID> <标题> <文件> | remove-post <ID> | remove-comment <ID> | suspend <ID> | restore <ID> | ' +
-        'test <ID> | config [文件] | refresh-insights | export | backup <文件> | close-locations | purge --confirm');
+        'config [文件] | refresh-insights | export | backup <文件> | close-locations | purge --confirm');
       if (command) process.exitCode = 1;
   }
 }

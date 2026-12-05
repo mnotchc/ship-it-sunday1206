@@ -6,7 +6,7 @@ const sessionSeconds = 4 * 60 * 60;
 
 export async function setAdminAccount(store, username, password) {
   const name = normalizedUsername(username);
-  if (!validUsername(name)) throw new Error('管理员用户名须为 2–24 个字符，可用文字、数字、空格、下划线及连字符。');
+  if (!validUsername(name)) throw new Error('管理员用户名须为 1–24 个字符。');
   if (Array.from(password).length < 12 || password.length > 128 || !password.trim()) {
     throw new Error('管理员密码须为 12–128 个字符。');
   }
