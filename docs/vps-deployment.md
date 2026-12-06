@@ -1,6 +1,6 @@
 # Social Seating 的 VPS 部署参考
 
-Social Seating 可沿用「相遇」实测过的 Cloudflare Quick Tunnel 方案，从 VPS 经 HTTPS 提供微信扫码访问。本文保留测试、发布和回滚方法。新应用的目录、端口、服务名和启动命令在首版交付后按实际部署补齐。
+Social Seating 在 VPS 上使用独立目录、数据库和本机端口。需要从微信扫码访问时，可参照下文的 Cloudflare Quick Tunnel 步骤，经 HTTPS 转发到本机应用。
 
 可以先用只监听 `127.0.0.1` 的测试页验证通路。Cloudflare 会分配一个 `*.trycloudflare.com` 地址，拿到链接的人都能打开测试页，适合放可公开的演示内容。 [Cloudflare Quick Tunnel 文档](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/)
 
@@ -13,6 +13,21 @@ Social Seating 可沿用「相遇」实测过的 Cloudflare Quick Tunnel 方案�
 1. **用独立的非 root 账号运行应用。** 为 Social Seating 分配自己的应用目录、持久数据库、日志和发布备份目录，只授予运行需要的权限。
 2. **只监听 VPS 本机的独立端口。** 将应用绑定到 `127.0.0.1` 上的空闲端口。临时测试可以直接回源到应用端口，正式使用时按 [赛中更新与回滚](#赛中更新与回滚) 固定回源地址。记录本次应用和隧道的服务名或进程 ID，活动结束时按记录关闭。
 3. **用标注清楚的示例数据验收。** 公开访问前，按 [PRD 的验收标准](../SocialSeating_MVP_PRD.md#13-验收标准与测试用例) 检查参会者身份、资料可见性、选座冲突和换座授权。
+
+## 选座演示实例
+
+应用目录为 `/srv/social-seating/releases/`，每个版本单独放置。`social-seating` 服务以同名非 root 账号运行，监听 `127.0.0.1:18766`，使用 `/srv/social-seating/data/seating.sqlite`。发布时把 [`app.py`](../app.py)、[`event.json`](../event.json) 和 [`static/`](../static/) 上传到新版本目录，持久数据库继续放在 `data/`。
+
+在 VPS 上从当前版本目录启动实例，使用系统自带的 Python。
+
+```bash
+systemd-run --unit=social-seating --uid=social-seating --working-directory="$(pwd)" \
+  --property=Restart=on-failure --property=NoNewPrivileges=yes \
+  /usr/bin/python3 -B app.py --db /srv/social-seating/data/seating.sqlite serve --secure-cookie
+curl -fsS http://127.0.0.1:18766/healthz
+```
+
+使用 HTTPS 访问时保持 `--secure-cookie`。要签发体验邀请码，从同一个版本目录运行 `runuser -u social-seating -- python3 -B app.py --db /srv/social-seating/data/seating.sqlite invite 2`，将生成的邀请码分别交给两个体验者。结束演示时运行 `systemctl stop social-seating` 停止本次实例。
 
 ## 在 VPS 上启动测试页
 

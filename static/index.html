@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f6f5ef">
+  <title>Social Seating · 活动选座</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="masthead-inner"><span class="brand">Social Seating</span><span id="demo" class="demo" hidden>演示数据</span></div>
+  </header>
+  <main>
+    <section class="event-heading" aria-labelledby="event-name">
+      <p id="event-meta" class="event-meta"></p>
+      <h1 id="event-name">活动选座</h1>
+      <p id="event-description"></p>
+      <p id="event-phase" class="phase"></p>
+    </section>
+    <p id="notice" class="notice" role="status" hidden></p>
+    <div class="workspace" id="workspace" hidden>
+      <section class="main-panel" aria-label="查看活动选座">
+        <nav class="views" aria-label="选座视图">
+          <button id="map-tab" type="button" aria-pressed="true" aria-controls="map-view">场地地图</button>
+          <button id="people-tab" type="button" aria-pressed="false" aria-controls="people-view">参会者</button>
+        </nav>
+        <div id="map-view">
+          <div class="map-heading"><h2>会场座位</h2><span id="free-count"></span></div>
+          <div class="map-scroll" tabindex="0" aria-label="会场地图，可横向滚动">
+            <div class="floor">
+              <div id="front" class="landmark" hidden></div>
+              <div id="tables" class="tables"></div>
+              <div id="back" class="landmark entry" hidden></div>
+            </div>
+          </div>
+          <ul class="legend" aria-label="座位图例">
+            <li><span class="seat free">1</span>空座</li>
+            <li><span class="seat occupied">●</span>已预约</li>
+            <li><span class="seat mine">✓</span>我的座位</li>
+            <li><span class="seat blocked">×</span>保留座</li>
+          </ul>
+        </div>
+        <div id="people-view" hidden>
+          <div class="map-heading"><h2>参会者</h2><span id="people-count"></span></div>
+          <p id="people-empty" class="muted"></p>
+          <ul id="people" class="people"></ul>
+        </div>
+      </section>
+      <aside>
+        <section class="side-panel" aria-labelledby="my-heading">
+          <div class="card-heading"><h2 id="my-heading">我的座位</h2><button type="button" id="logout" class="quiet" hidden>退出</button></div>
+          <p id="my-name" class="muted" hidden></p>
+          <p id="my-seat" class="my-seat" hidden></p>
+          <button type="button" id="release" class="secondary" hidden>取消预约</button>
+          <form id="login" hidden>
+            <p class="muted">输入主办方发给你的个人邀请码，即可选座。</p>
+            <label for="invite">个人邀请码</label>
+            <input id="invite" name="invite" type="password" maxlength="128" required autocomplete="current-password" spellcheck="false">
+            <button class="primary" type="submit">进入活动</button>
+          </form>
+        </section>
+        <section class="side-panel" id="table-detail" aria-labelledby="table-title"></section>
+      </aside>
+    </div>
+  </main>
+  <dialog id="confirmation" aria-labelledby="confirm-title">
+    <form method="dialog">
+      <h2 id="confirm-title"></h2>
+      <p id="confirm-text"></p>
+      <div class="dialog-actions">
+        <button class="secondary" value="cancel" autofocus>返回</button>
+        <button class="primary" value="confirm" id="confirm-button"></button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

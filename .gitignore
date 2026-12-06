@@ -8,3 +8,4 @@ data/
 node_modules/
 选题/
 项目文档规范.md
+__pycache__/
