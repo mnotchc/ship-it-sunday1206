@@ -60,7 +60,7 @@ const SeatingProfile = (() => {
 
     updateIntentButton() { this.add.disabled = this.intents.children.length >= 6; }
 
-    addIntent(intent = {}) {
+    addIntent(intent = {}, example = {}) {
       const row = element("fieldset", "", "table-settings intent-editor");
       const remove = element("button", "移除此项", "quiet");
       remove.type = "button";
@@ -68,23 +68,28 @@ const SeatingProfile = (() => {
         row.remove();
         this.updateIntentButton();
       });
-      row.append(element("legend", "活动诉求"), input("诉求标题", "intent_title", false, 60, intent.title),
-        input("具体想聊或完成什么", "intent_detail", true, 600, intent.detail), remove);
+      const title = input("诉求标题", "intent_title", false, 60, intent.title);
+      const detail = input("具体想聊或完成什么", "intent_detail", true, 600, intent.detail);
+      if (example.title) title.querySelector("input").placeholder = example.title;
+      if (example.detail) detail.querySelector("textarea").placeholder = example.detail;
+      row.append(element("legend", "活动诉求"), title, detail, remove);
       this.intents.append(row);
       this.updateIntentButton();
       return row;
     }
 
-    show(profile) {
+    show(profile, example = {}) {
       this.inputs.replaceChildren();
       for (const [key, label, kind] of fields) {
         const value = kind === "list" ? profile[key]?.join("、") : profile[key];
         const control = input(label, key, kind === "text", kind === "list" ? 750 : 600, value);
-        if (kind === "list") control.querySelector("input").placeholder = "用顿号或逗号分隔";
+        const hint = kind === "list" ? example[key]?.join("、") || "用顿号或逗号分隔" : example[key];
+        if (hint) control.querySelector("input, textarea").placeholder = hint;
         this.inputs.append(control);
       }
       this.intents.replaceChildren();
       for (const intent of profile.intents ?? []) this.addIntent(intent);
+      if (example.intents?.length) this.addIntent({}, example.intents[0]);
       this.updateIntentButton();
     }
 

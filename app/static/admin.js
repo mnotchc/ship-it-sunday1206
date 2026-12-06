@@ -104,6 +104,13 @@ function showPeople() {
         }
       }, "secondary seat-action"));
     }
+    actions.append(action("删除账号", () => {
+      if (!confirm(`删除「${display}」的参会账号？报名记录和个人档案会被删除，已登录的会话会失效，已有预约会释放。此操作无法在后台撤销。`)) return;
+      run(async () => {
+        current = await api("delete-participant", { participant_id: person.id });
+        showPeople();
+      }, "参会账号已删除。");
+    }, "quiet seat-action delete-account"));
     row.append(info, actions);
     const details = box("details", "", "participant-profile");
     const summary = box("summary", "查看完整档案");
@@ -120,6 +127,7 @@ function showPeople() {
     list.append(item);
   }
   picker.value = selected;
+  if (picker.selectedIndex < 0) picker.selectedIndex = 0;
 }
 
 function editProfile(person, display) {

@@ -286,6 +286,30 @@ class SeatingTest(unittest.TestCase):
         self.assertEqual(state["tables"][0]["seats"][1]["status"], "blocked")
         self.assertEqual(state["event"]["rules"], settings["rules"])
 
+    def test_admin_deletes_participant_and_releases_seat(self):
+        remaining, removed = self.logins(2)
+        removed_id = self.request("/api/profile", cookie=removed)[1]["id"]
+        self.assertEqual(self.request("/api/profile", {"public_name": "测试档案", "visible": True,
+                         "profile": {"bio": "测试简介"}}, removed)[0], 200)
+        self.assertEqual(self.change(removed, "T1-1")[0], 200)
+        path = "/api/admin/delete-participant"
+        data = {"participant_id": removed_id}
+        self.assertEqual(self.request(path, data, removed)[0], 401)
+
+        admin = self.admin_cookie()
+        status, roster, _ = self.request(path, data, admin)
+        self.assertEqual(status, 200)
+        self.assertNotIn(removed_id, [person["id"] for person in roster["participants"]])
+        self.assertEqual(self.request("/api/profile", cookie=removed)[0], 401)
+        self.assertEqual(self.request(f"/api/profile/{removed_id}", cookie=remaining)[0], 404)
+        self.assertEqual(self.change(remaining, "T1-1")[0], 200)
+
+        registration = {"name": "参会者 2", "email": "p2@example.com"}
+        self.assertEqual(self.request("/api/login", registration)[0], 401)
+        self.assertEqual(self.request("/api/admin/registration", registration, admin)[0], 200)
+        self.assertGreater(self.request("/api/login", registration)[1]["me"]["id"], removed_id)
+        self.assertEqual(self.request(path, data, admin)[0], 404)
+
     def test_map_upload_adjustment_and_reservation(self):
         admin = self.admin_cookie()
         settings = self.request("/api/admin/state", cookie=admin)[1]["settings"]
@@ -398,8 +422,49 @@ class ExistingDatabaseTest(unittest.TestCase):
             app = Seating(config, database)
             app.set_admin("organizer", "a-test-only-password")
             token = app.admin_login("organizer", "a-test-only-password")
-            people = app.admin_snapshot(token)["participants"]
-            self.assertEqual([(p["id"], p["public_name"], p["seat_id"]) for p in people], [(7, "小岑", "T1-2")])
+            person = next(p for p in app.admin_snapshot(token)["participants"] if p["id"] == 7)
+            self.assertEqual((person["public_name"], person["seat_id"]), ("小岑", "T1-2"))
+
+    def test_demo_examples_seed_once_without_overwriting_existing_accounts(self):
+        config = json.loads((ROOT / "event.json").read_text(encoding="utf-8"))
+        with TemporaryDirectory() as directory:
+            database = Path(directory) / "examples.sqlite"
+            old = Seating({**config, "demo_examples": []}, database)
+            member = old.join_demo(None, "测试参会者", "test@example.com")
+            member_id = old.profile_page(member)["id"]
+            old.set_admin("organizer", "a-test-only-password")
+            admin = old.admin_login("organizer", "a-test-only-password")
+
+            upgraded = Seating(config, database)
+            names = {f'{example["name"]}（示例）' for example in config["demo_examples"]}
+            people = upgraded.admin_snapshot(admin)["participants"]
+            examples = [person for person in people if person["public_name"] in names]
+            self.assertEqual(len(examples), 3)
+            self.assertTrue(all(p["id"] > member_id and p["visible"] and all(p["profile"].values()) for p in examples))
+            page = upgraded.profile_page(member)
+            self.assertEqual(page["display_name"], "测试参会者")
+            self.assertEqual(page["profile"], {})
+            self.assertEqual(page["demo_profile_template"]["bio"], config["demo_profile_template"]["bio"])
+            self.assertNotIn("demo_profile_template", upgraded.profile_page(member, examples[0]["id"]))
+            prompt = upgraded.ai_seating_prompt(member)
+            self.assertTrue(prompt["uses_demo_profile"])
+            self.assertIn("虚构的路演示例资料", prompt["prompt"])
+            self.assertIn(page["demo_profile_template"]["bio"], prompt["prompt"])
+            self.assertTrue(all(example["name"] in prompt["prompt"] for example in config["demo_examples"]))
+
+            upgraded.save_profile(member, {"public_name": "体验者", "visible": False,
+                                           "profile": {"bio": "本人填写的资料"}})
+            self.assertNotIn("demo_profile_template", upgraded.profile_page(member))
+            prompt = upgraded.ai_seating_prompt(member)
+            self.assertFalse(prompt["uses_demo_profile"])
+            self.assertIn("本人填写的资料", prompt["prompt"])
+            self.assertNotIn(page["demo_profile_template"]["bio"], prompt["prompt"])
+
+            upgraded.delete_participant(admin, examples[0]["id"])
+            restarted = Seating(config, database)
+            after = restarted.admin_snapshot(admin)["participants"]
+            self.assertEqual(len(after), len(people) - 1)
+            self.assertNotIn(examples[0]["public_name"], [p["public_name"] for p in after])
 
 
 if __name__ == "__main__":

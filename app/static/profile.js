@@ -52,8 +52,9 @@ function showProfile(data) {
   form.elements.namedItem("public_name").value = data.public_name;
   form.elements.namedItem("visible").checked = data.visible;
   byId("profile-guide").hidden = byId("profile-skip").hidden = !welcome;
+  byId("profile-demo-guide").hidden = !data.demo_profile_template;
   form.querySelector("button[type=submit]").textContent = welcome ? "保存并去选座" : "保存资料";
-  editor.show(data.profile);
+  editor.show(data.profile, data.demo_profile_template);
 }
 
 function showError(error) {

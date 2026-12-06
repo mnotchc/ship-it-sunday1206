@@ -417,11 +417,11 @@ async function loadAiPrompt() {
   aiPreview.disabled = true;
   aiFeedback.textContent = "正在生成最新的座位快照…";
   try {
-    const { prompt } = await request("/api/seating-prompt");
+    const { prompt, uses_demo_profile } = await request("/api/seating-prompt");
     aiPreview.value = prompt;
     aiPreview.disabled = false;
     aiCopy.disabled = false;
-    aiFeedback.textContent = "";
+    aiFeedback.textContent = uses_demo_profile ? "当前预览使用虚构的体验资料，你可以直接修改。" : "";
   } catch (error) {
     aiPreview.value = "";
     aiFeedback.textContent = error.fromServer ? error.message : "加载失败，请重新生成预览。";
