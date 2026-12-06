@@ -10,7 +10,7 @@
 </head>
 <body>
   <header class="masthead">
-    <div class="masthead-inner"><span class="brand">Social Seating</span><span id="demo" class="demo" hidden>演示数据</span></div>
+    <div class="masthead-inner"><span class="brand">Social Seating</span></div>
   </header>
   <main>
     <section class="event-heading" aria-labelledby="event-name">
@@ -18,6 +18,7 @@
       <h1 id="event-name">活动选座</h1>
       <p id="event-description"></p>
       <p id="event-phase" class="phase"></p>
+      <p id="event-rules" class="event-rules" hidden></p>
     </section>
     <p id="notice" class="notice" role="status" hidden></p>
     <div class="workspace" id="workspace" hidden>
@@ -55,10 +56,12 @@
           <p id="my-seat" class="my-seat" hidden></p>
           <button type="button" id="release" class="secondary" hidden>取消预约</button>
           <form id="login" hidden>
-            <p class="muted">输入主办方发给你的个人邀请码，即可选座。</p>
-            <label for="invite">个人邀请码</label>
-            <input id="invite" name="invite" type="password" maxlength="128" required autocomplete="current-password" spellcheck="false">
-            <button class="primary" type="submit">进入活动</button>
+            <p class="muted">使用报名时填写的姓名和邮箱登录。</p>
+            <label for="name">报名姓名</label>
+            <input id="name" name="name" maxlength="80" required autocomplete="name">
+            <label for="email">报名邮箱</label>
+            <input id="email" name="email" type="email" maxlength="254" required autocomplete="email" spellcheck="false">
+            <button class="primary" type="submit">登录选座</button>
           </form>
         </section>
         <section class="side-panel" id="table-detail" aria-labelledby="table-title"></section>

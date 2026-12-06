@@ -52,7 +52,8 @@ async function request(path, data) {
 function setState(next) {
   if (JSON.stringify(next) === JSON.stringify(state)) return;
   state = next;
-  tableId ??= state.tables[0].id;
+  if (!state.tables.some((table) => table.id === tableId)) tableId = state.tables[0].id;
+  if (!findSeat(seatId)) seatId = null;
   render();
 }
 
@@ -214,19 +215,26 @@ function renderPeople() {
 
 function render() {
   const event = state.event;
-  const date = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeZone: event.timezone });
-  const clock = new Intl.DateTimeFormat("zh-CN", { timeStyle: "short", timeZone: event.timezone });
+  let timeZone = event.timezone;
+  try {
+    new Intl.DateTimeFormat("zh-CN", { timeZone });
+  } catch {
+    timeZone = "UTC";
+  }
+  const date = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeZone });
+  const clock = new Intl.DateTimeFormat("zh-CN", { timeStyle: "short", timeZone });
   const phases = {
     closed: `选座将于 ${date.format(new Date(event.opens_at))} ${clock.format(new Date(event.opens_at))} 开放`,
     advance: "提前预约已开放 · 入场后按最新预约入座",
     protected: `预约保护至 ${clock.format(new Date(event.protection_ends_at))} · 仍可换到空座`,
     open: "预约保护已结束 · 仍可选座或换座，入座前请现场确认",
   };
-  byId("demo").hidden = !event.demo;
   byId("event-meta").textContent = `${date.format(new Date(event.starts_at))} · ${event.venue}`;
   byId("event-name").textContent = event.name;
   byId("event-description").textContent = event.description;
   byId("event-phase").textContent = phases[state.phase];
+  byId("event-rules").textContent = event.rules;
+  byId("event-rules").hidden = !event.rules;
   byId("workspace").hidden = false;
   const me = state.me;
   const location = findSeat(me?.seat_id);
@@ -267,8 +275,8 @@ byId("login").addEventListener("submit", async (event) => {
   event.preventDefault();
   const submit = event.currentTarget.querySelector("button[type=submit]");
   submit.disabled = true;
-  if (await mutate("/api/login", { invite: byId("invite").value }, "已进入活动，可以开始选座。")) {
-    byId("invite").value = "";
+  if (await mutate("/api/login", { name: byId("name").value, email: byId("email").value }, "已进入活动。")) {
+    byId("login").reset();
   }
   submit.disabled = false;
 });

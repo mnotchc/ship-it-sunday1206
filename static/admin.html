@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>主办方后台 · Social Seating</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/admin.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="masthead-inner admin-header"><a class="brand" href="/">Social Seating</a><button class="quiet" id="admin-logout" type="button" hidden>退出后台</button></div>
+  </header>
+  <main class="admin-main">
+    <h1>主办方后台</h1>
+    <p id="admin-notice" class="notice" role="status" hidden></p>
+    <form id="admin-login" class="side-panel settings-form" hidden>
+      <label>管理员账号 <input name="username" maxlength="80" required autocomplete="username"></label>
+      <label>管理员密码 <input name="password" type="password" maxlength="200" required autocomplete="current-password"></label>
+      <button class="primary" type="submit">登录后台</button>
+    </form>
+    <section id="admin-workspace" class="admin-workspace" hidden>
+      <form id="event-form" class="side-panel settings-form">
+        <h2>活动与预约规则</h2>
+        <div class="settings-grid">
+          <label>活动名称 <input name="name" maxlength="100" required></label>
+          <label>场地名称 <input name="venue" maxlength="100" required></label>
+          <label>活动时区 <input name="timezone" required placeholder="Asia/Shanghai"></label>
+          <label>UTC 偏移 <input name="offset" required placeholder="+08:00" pattern="[+\-][0-9]{2}:[0-9]{2}"></label>
+          <label>选座开放 <input name="opens_at" type="datetime-local" required></label>
+          <label>活动开始 <input name="starts_at" type="datetime-local" required></label>
+          <label>预约保护结束 <input name="protection_ends_at" type="datetime-local" required></label>
+        </div>
+        <label>活动介绍 <textarea name="description" rows="2" maxlength="1000"></textarea></label>
+        <label>预约须知 <textarea name="rules" rows="2" maxlength="1000"></textarea></label>
+        <h2>场地地图</h2>
+        <div class="settings-grid">
+          <label>地图上方地标 <input name="front" maxlength="60"></label>
+          <label>地图下方地标 <input name="back" maxlength="60"></label>
+        </div>
+        <p class="muted">从地图左上角开始数行列。座位依次编号，前一半在桌子上方。保留座请填写座号，用逗号分隔。</p>
+        <div id="table-settings" class="settings-form"></div>
+        <div class="admin-actions">
+          <button id="add-table" class="secondary" type="button">添加桌子</button>
+          <button class="primary" type="submit">保存活动与场地</button>
+          <a href="/" target="_blank" rel="noopener">查看场地地图</a>
+        </div>
+      </form>
+      <section class="side-panel settings-form" aria-labelledby="roster-heading">
+        <h2 id="roster-heading">报名名单与预约</h2>
+        <form id="registration-form" class="settings-form">
+          <label>关联参会者 <select name="participant_id" id="registration-person"></select></label>
+          <div class="settings-grid">
+            <label>报名姓名 <input name="name" maxlength="80" required></label>
+            <label>报名邮箱 <input name="email" type="email" maxlength="254" required></label>
+            <label>已获授权的公开昵称 <input name="public_name" maxlength="80"></label>
+          </div>
+          <button class="primary" type="submit">保存报名信息</button>
+        </form>
+        <ul id="roster" class="people"></ul>
+      </section>
+    </section>
+  </main>
+</body>
+</html>

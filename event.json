@@ -1,9 +1,9 @@
 {
   "id": "social-seating-demo",
-  "name": "Ship it Sunday · 选座演示",
+  "name": "Ship it Sunday #016",
   "description": "查看会场里的桌子和空位，给自己选一个合适的位置。",
-  "venue": "示例会场",
-  "demo": true,
+  "venue": "活动会场",
+  "rules": "选座开放后可预约、取消或换到空位。预约保护期内，请按最新预约入座。",
   "timezone": "Asia/Shanghai",
   "opens_at": "2026-12-06T08:30:00+08:00",
   "starts_at": "2026-12-06T09:30:00+08:00",
@@ -18,9 +18,9 @@
     {"id": "T6", "label": "06 桌", "column": 3, "row": 2, "features": "靠墙，有电源", "seat_count": 6}
   ],
   "blocked_seats": ["T2-3", "T6-6"],
-  "demo_participants": [
-    {"name": "小岑（示例）", "seat": "T1-2"},
-    {"name": "阿禾（示例）", "seat": "T3-4"},
-    {"name": "小林（示例）"}
+  "participants": [
+    {"name": "小岑", "seat": "T1-2"},
+    {"name": "阿禾", "seat": "T3-4"},
+    {"name": "小林"}
   ]
 }

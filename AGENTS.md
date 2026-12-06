@@ -8,7 +8,7 @@ Social Seating 是面向线下活动参会者的自主选座工具。参会者�
 | --- | --- |
 | 产品范围、开发顺序与验收 | [Social Seating MVP PRD](SocialSeating_MVP_PRD.md)，先看执行摘要，再按任务看实现约束和验收章节。 |
 | 本地启动和选座演示 | [README](README.md) |
-| 邀请身份、座位状态与数据规则 | [系统设计](docs/system-design.md)，修改选座接口或场地配置时查阅。 |
+| 报名身份、主办方权限与座位规则 | [系统设计](docs/system-design.md)，修改登录、选座或场地配置时查阅。 |
 | 赛事背景与会场参考 | [赛事资料](Ship-it-Sunday1206赛事资料.md)、[会场座位图](会场座位.png)。 |
 | VPS 部署参考 | [部署与回滚](docs/vps-deployment.md)，配置公网访问或准备首版发布时查阅。 |
 | 旧「相遇」项目 | [归档入口](archive/encounter/AGENTS.md)，需要查历史实现时再读。 |

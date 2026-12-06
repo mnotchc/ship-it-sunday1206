@@ -1,25 +1,32 @@
 import argparse
 from contextlib import closing
 from datetime import datetime, timezone
-from hashlib import sha256
+from getpass import getpass
+from hashlib import scrypt, sha256
 from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import re
 import secrets
 import sqlite3
+import sys
 import time
 from urllib.parse import urlsplit
 
+from venue import Venue, required_text
+
 
 ROOT = Path(__file__).resolve().parent
-VERSION = "0.0.1"
+VERSION = "0.0.2"
 SESSION_SECONDS = 86400
 STATIC_FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
+    "/admin": ("admin.html", "text/html; charset=utf-8"),
+    "/admin.js": ("admin.js", "text/javascript; charset=utf-8"),
 }
 
 
@@ -33,47 +40,30 @@ def digest(value):
     return sha256(value.encode("utf-8")).hexdigest()
 
 
+def password_hash(password, salt):
+    return scrypt(password.encode("utf-8"), salt=salt, n=16384, r=8, p=1)
+
+
 class Seating:
     def __init__(self, config, database):
         self.database = database
-        public_fields = ("id", "name", "description", "venue", "demo", "timezone",
-                         "opens_at", "starts_at", "protection_ends_at", "landmarks")
-        self.event = {key: config[key] for key in public_fields}
-        self.opens_at = datetime.fromisoformat(config["opens_at"])
-        self.starts_at = datetime.fromisoformat(config["starts_at"])
-        self.protection_ends_at = datetime.fromisoformat(config["protection_ends_at"])
-        times = (self.opens_at, self.starts_at, self.protection_ends_at)
-        if any(value.utcoffset() is None for value in times) or tuple(sorted(times)) != times:
-            raise ValueError("时间顺序应为开放选座、活动开始、预约保护结束。")
-
-        blocked = set(config["blocked_seats"])
-        self.tables = []
-        self.seats = {}
-        table_ids = set()
-        for table in config["tables"]:
-            if table["id"] in table_ids or min(table["row"], table["column"], table["seat_count"]) < 1:
-                raise ValueError("桌位 ID 必须唯一，行、列和座位数量必须为正整数。")
-            table_ids.add(table["id"])
-            seats = []
-            for number in range(1, table["seat_count"] + 1):
-                seat_id = f'{table["id"]}-{number}'
-                seat = {"id": seat_id, "number": number, "blocked": seat_id in blocked}
-                seats.append(seat)
-                self.seats[seat_id] = seat
-            self.tables.append({**table, "seats": seats})
-        if not self.tables:
-            raise ValueError("活动至少需要一张桌子。")
-        if blocked - self.seats.keys():
-            raise ValueError("保留座配置中包含不存在的座位。")
-
         database.parent.mkdir(parents=True, exist_ok=True)
         with closing(self.connect()) as db, db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS event (id TEXT PRIMARY KEY);
+                CREATE TABLE IF NOT EXISTS venue_settings (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    settings TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS participants (
                     id INTEGER PRIMARY KEY,
-                    public_name TEXT,
-                    invite_hash TEXT UNIQUE
+                    public_name TEXT
+                );
+                CREATE TABLE IF NOT EXISTS registrations (
+                    participant_id INTEGER PRIMARY KEY REFERENCES participants(id),
+                    name TEXT NOT NULL,
+                    name_key TEXT NOT NULL,
+                    email TEXT NOT NULL UNIQUE
                 );
                 CREATE TABLE IF NOT EXISTS reservations (
                     participant_id INTEGER PRIMARY KEY REFERENCES participants(id),
@@ -84,21 +74,35 @@ class Seating:
                     participant_id INTEGER NOT NULL REFERENCES participants(id),
                     expires_at INTEGER NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS admins (
+                    username TEXT PRIMARY KEY,
+                    salt BLOB NOT NULL,
+                    password_hash BLOB NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS admin_sessions (
+                    token_hash TEXT PRIMARY KEY,
+                    username TEXT NOT NULL REFERENCES admins(username),
+                    expires_at INTEGER NOT NULL
+                );
             """)
             db.execute("BEGIN IMMEDIATE")
             stored_event = db.execute("SELECT id FROM event").fetchone()
             if stored_event is None:
                 db.execute("INSERT INTO event VALUES (?)", (config["id"],))
-                if config["demo"]:
-                    for person in config.get("demo_participants", []):
-                        row = db.execute("INSERT INTO participants (public_name) VALUES (?)", (person["name"],))
-                        if person.get("seat"):
-                            db.execute("INSERT INTO reservations VALUES (?, ?)", (row.lastrowid, person["seat"]))
+                for person in config.get("participants", []):
+                    row = db.execute("INSERT INTO participants (public_name) VALUES (?)", (person["name"],))
+                    if person.get("seat"):
+                        db.execute("INSERT INTO reservations VALUES (?, ?)", (row.lastrowid, person["seat"]))
             elif stored_event["id"] != config["id"]:
                 raise ValueError("该数据库属于其他活动，请使用一个独立数据库。")
-            reserved = {row["seat_id"] for row in db.execute("SELECT seat_id FROM reservations")}
-            if reserved - self.seats.keys() or reserved & blocked:
-                raise ValueError("场地配置移除或禁用了已有预约的座位。")
+            if self.settings(db) is None:
+                layout = Venue(config)
+                layout.check_reservations(db)
+                renamed = ((person["name"], person["name"] + "（示例）") for person in config.get("participants", []))
+                db.executemany("UPDATE participants SET public_name = ? WHERE public_name = ?", renamed)
+                db.execute("DELETE FROM sessions")
+                settings = {**layout.event, "tables": config["tables"], "blocked_seats": config["blocked_seats"]}
+                db.execute("INSERT INTO venue_settings VALUES (1, ?)", (json.dumps(settings),))
 
     def connect(self):
         db = sqlite3.connect(self.database)
@@ -106,33 +110,38 @@ class Seating:
         db.execute("PRAGMA foreign_keys = ON")
         return db
 
-    def invite(self, count):
-        invites = []
-        with closing(self.connect()) as db, db:
-            for _ in range(count):
-                invite = secrets.token_urlsafe(18)
-                row = db.execute("INSERT INTO participants (invite_hash) VALUES (?)", (digest(invite),))
-                invites.append((self.participant_name(row.lastrowid), invite))
-        return invites
+    @staticmethod
+    def settings(db):
+        row = db.execute("SELECT settings FROM venue_settings WHERE id = 1").fetchone()
+        return json.loads(row["settings"]) if row else None
 
     @staticmethod
     def participant_name(participant_id):
         return f"参会者 {participant_id:03d}"
 
-    def login(self, invite):
+    def login(self, name, email):
+        name, email = self.registration_fields(name, email)
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            person = db.execute("SELECT participant_id FROM registrations WHERE email = ? AND name_key = ?",
+                                (email, name.casefold())).fetchone()
+            if person is None:
+                raise RequestError(HTTPStatus.UNAUTHORIZED, "姓名和邮箱与报名记录不匹配，请向主办方确认。")
+            return self.start_session(db, person["participant_id"])
+
+    @staticmethod
+    def start_session(db, subject, organizer=False):
+        table = "admin_sessions" if organizer else "sessions"
         token = secrets.token_urlsafe(32)
         now = int(time.time())
-        with closing(self.connect()) as db, db:
-            person = db.execute("SELECT id FROM participants WHERE invite_hash = ?", (digest(invite),)).fetchone()
-            if person is None:
-                raise RequestError(HTTPStatus.UNAUTHORIZED, "邀请码不正确，请向活动主办方确认。")
-            db.execute("DELETE FROM sessions WHERE expires_at <= ?", (now,))
-            db.execute("INSERT INTO sessions VALUES (?, ?, ?)", (digest(token), person["id"], now + SESSION_SECONDS))
+        db.execute(f"DELETE FROM {table} WHERE expires_at <= ?", (now,))
+        db.execute(f"INSERT INTO {table} VALUES (?, ?, ?)", (digest(token), subject, now + SESSION_SECONDS))
         return token
 
-    def logout(self, token):
+    def logout(self, token, organizer=False):
+        table = "admin_sessions" if organizer else "sessions"
         with closing(self.connect()) as db, db:
-            db.execute("DELETE FROM sessions WHERE token_hash = ?", (digest(token),))
+            db.execute(f"DELETE FROM {table} WHERE token_hash = ?", (digest(token),))
 
     @staticmethod
     def identity(db, token):
@@ -142,18 +151,10 @@ class Seating:
                          (digest(token), int(time.time()))).fetchone()
         return row["participant_id"] if row else None
 
-    def phase(self, now):
-        if now < self.opens_at:
-            return "closed"
-        if now < self.starts_at:
-            return "advance"
-        if now < self.protection_ends_at:
-            return "protected"
-        return "open"
-
     def snapshot(self, token):
         with closing(self.connect()) as db, db:
             db.execute("BEGIN")
+            layout = Venue(self.settings(db))
             viewer = self.identity(db, token)
             people = []
             occupants = {}
@@ -173,7 +174,7 @@ class Seating:
                     occupants[person["seat_id"]] = person if viewer is not None else None
 
         tables = []
-        for table in self.tables:
+        for table in layout.tables:
             seats = []
             for seat in table["seats"]:
                 status = "blocked" if seat["blocked"] else "free"
@@ -182,15 +183,16 @@ class Seating:
                 seats.append({**seat, "status": status, "occupant": occupants.get(seat["id"])})
             tables.append({**table, "seats": seats})
         now = datetime.now(timezone.utc)
-        return {"event": self.event, "phase": self.phase(now), "tables": tables, "participants": people, "me": me}
+        return {"event": layout.event, "phase": layout.phase(now), "tables": tables, "participants": people, "me": me}
 
     def change_seat(self, token, target, expected):
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             person = self.identity(db, token)
             if person is None:
-                raise RequestError(HTTPStatus.UNAUTHORIZED, "请先用你的邀请码进入活动。")
-            if self.phase(datetime.now(timezone.utc)) == "closed":
+                raise RequestError(HTTPStatus.UNAUTHORIZED, "请先用报名姓名和邮箱登录。")
+            layout = Venue(self.settings(db))
+            if layout.phase(datetime.now(timezone.utc)) == "closed":
                 raise RequestError(HTTPStatus.CONFLICT, "选座还未开放。")
 
             current = db.execute("SELECT seat_id FROM reservations WHERE participant_id = ?", (person,)).fetchone()
@@ -202,7 +204,7 @@ class Seating:
             if target is None:
                 db.execute("DELETE FROM reservations WHERE participant_id = ?", (person,))
                 return
-            seat = self.seats.get(target)
+            seat = layout.seats.get(target)
             if seat is None or seat["blocked"]:
                 raise RequestError(HTTPStatus.CONFLICT, "这个座位不可预约，请选择其他空座。")
             if db.execute("SELECT 1 FROM reservations WHERE seat_id = ?", (target,)).fetchone():
@@ -212,22 +214,131 @@ class Seating:
                 ON CONFLICT (participant_id) DO UPDATE SET seat_id = excluded.seat_id
             """, (person, target))
 
+    @staticmethod
+    def registration_fields(name, email):
+        try:
+            name = required_text(name, "报名姓名", 80)
+            email = required_text(email, "报名邮箱", 254).casefold()
+            if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
+                raise ValueError("请输入有效的报名邮箱。")
+        except ValueError as error:
+            raise RequestError(HTTPStatus.BAD_REQUEST, str(error)) from None
+        return name, email
+
+    def set_admin(self, username, password):
+        username = required_text(username, "管理员账号", 80)
+        if not 12 <= len(password) <= 200:
+            raise ValueError("管理员密码须为 12 至 200 个字符。")
+        salt = secrets.token_bytes(16)
+        hashed = password_hash(password, salt)
+        with closing(self.connect()) as db, db:
+            db.execute("""
+                INSERT INTO admins VALUES (?, ?, ?)
+                ON CONFLICT (username) DO UPDATE SET salt = excluded.salt, password_hash = excluded.password_hash
+            """, (username, salt, hashed))
+            db.execute("DELETE FROM admin_sessions WHERE username = ?", (username,))
+
+    def admin_login(self, username, password):
+        if not isinstance(username, str) or not isinstance(password, str) or len(password) > 200:
+            raise RequestError(HTTPStatus.BAD_REQUEST, "请输入管理员账号和密码。")
+        with closing(self.connect()) as db, db:
+            admin = db.execute("SELECT * FROM admins WHERE username = ?", (username.strip(),)).fetchone()
+            if admin is None or not secrets.compare_digest(password_hash(password, admin["salt"]), admin["password_hash"]):
+                raise RequestError(HTTPStatus.UNAUTHORIZED, "管理员账号或密码不正确。")
+            db.execute("BEGIN IMMEDIATE")
+            if not db.execute("SELECT 1 FROM admins WHERE username = ? AND salt = ?", (admin["username"], admin["salt"])).fetchone():
+                raise RequestError(HTTPStatus.UNAUTHORIZED, "管理员账号或密码不正确。")
+            return self.start_session(db, admin["username"], organizer=True)
+
+    @staticmethod
+    def require_admin(db, token):
+        row = db.execute("SELECT username FROM admin_sessions WHERE token_hash = ? AND expires_at > ?",
+                         (digest(token), int(time.time()))).fetchone()
+        if row is None:
+            raise RequestError(HTTPStatus.UNAUTHORIZED, "请先登录主办方后台。")
+        return row["username"]
+
+    def admin_snapshot(self, token):
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN")
+            username = self.require_admin(db, token)
+            people = db.execute("""
+                SELECT participants.id, public_name, registrations.name, email, seat_id
+                FROM participants LEFT JOIN registrations ON participants.id = registrations.participant_id
+                LEFT JOIN reservations ON participants.id = reservations.participant_id
+                ORDER BY participants.id
+            """)
+            return {"username": username, "settings": self.settings(db), "participants": [dict(person) for person in people]}
+
+    def update_event(self, token, settings):
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            self.require_admin(db, token)
+            try:
+                layout = Venue(settings)
+                layout.check_reservations(db)
+            except ValueError as error:
+                raise RequestError(HTTPStatus.BAD_REQUEST, str(error)) from None
+            except (AttributeError, KeyError, TypeError):
+                raise RequestError(HTTPStatus.BAD_REQUEST, "场地配置格式不正确。") from None
+            tables = [{key: value for key, value in table.items() if key != "seats"} for table in layout.tables]
+            settings = {**layout.event, "tables": tables,
+                        "blocked_seats": [seat_id for seat_id, seat in layout.seats.items() if seat["blocked"]]}
+            db.execute("UPDATE venue_settings SET settings = ? WHERE id = 1", (json.dumps(settings),))
+
+    def save_registration(self, token, data):
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            self.require_admin(db, token)
+            name, email = self.registration_fields(data.get("name"), data.get("email"))
+            public_name = data.get("public_name", "")
+            if not isinstance(public_name, str) or len(public_name.strip()) > 80:
+                raise RequestError(HTTPStatus.BAD_REQUEST, "公开昵称最多 80 字。")
+            participant_id = data.get("participant_id")
+            if participant_id is None:
+                participant_id = db.execute("INSERT INTO participants DEFAULT VALUES").lastrowid
+            elif type(participant_id) is not int or not 0 < participant_id < 2**63 or not db.execute(
+                "SELECT 1 FROM participants WHERE id = ?", (participant_id,)
+            ).fetchone():
+                raise RequestError(HTTPStatus.BAD_REQUEST, "要关联的参会者不存在。")
+            existing = db.execute("SELECT participant_id FROM registrations WHERE email = ?", (email,)).fetchone()
+            if existing and existing["participant_id"] != participant_id:
+                raise RequestError(HTTPStatus.CONFLICT, "这个报名邮箱已关联其他参会者。")
+            db.execute("""
+                INSERT INTO registrations VALUES (?, ?, ?, ?)
+                ON CONFLICT (participant_id) DO UPDATE SET name = excluded.name, name_key = excluded.name_key,
+                    email = excluded.email
+            """, (participant_id, name, name.casefold(), email))
+            db.execute("UPDATE participants SET public_name = ? WHERE id = ?", (public_name.strip() or None, participant_id))
+            db.execute("DELETE FROM sessions WHERE participant_id = ?", (participant_id,))
+
+    def release_reservation(self, token, participant_id, seat_id):
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            self.require_admin(db, token)
+            if not isinstance(seat_id, str) or type(participant_id) is not int or not 0 < participant_id < 2**63:
+                raise RequestError(HTTPStatus.BAD_REQUEST, "请选择要释放的座位。")
+            result = db.execute("DELETE FROM reservations WHERE participant_id = ? AND seat_id = ?", (participant_id, seat_id))
+            if result.rowcount != 1:
+                raise RequestError(HTTPStatus.CONFLICT, "预约已经变更，请刷新名单后再操作。")
+
 
 class Handler(BaseHTTPRequestHandler):
     def log_request(self, code="-", size="-"):
         pass
 
-    def token(self):
+    def token(self, organizer=False):
         cookie = SimpleCookie()
         try:
             cookie.load(self.headers.get("Cookie", ""))
         except CookieError:
             return ""
-        session = cookie.get("seating_session")
+        session = cookie.get("seating_admin" if organizer else "seating_session")
         return session.value if session else ""
 
-    def session_cookie(self, token, max_age):
-        cookie = f"seating_session={token}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Lax"
+    def session_cookie(self, token, max_age, organizer=False):
+        key, path = ("seating_admin", "/api/admin") if organizer else ("seating_session", "/")
+        cookie = f"{key}={token}; Path={path}; Max-Age={max_age}; HttpOnly; SameSite=Lax"
         return cookie + ("; Secure" if self.server.secure_cookie else "")
 
     def reply(self, status, body, content_type, cookie=None):
@@ -252,6 +363,11 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(HTTPStatus.OK, (ROOT / "static" / filename).read_bytes(), content_type)
         elif path == "/api/state":
             self.reply_json(HTTPStatus.OK, self.server.seating.snapshot(self.token()))
+        elif path == "/api/admin/state":
+            try:
+                self.reply_json(HTTPStatus.OK, self.server.seating.admin_snapshot(self.token(organizer=True)))
+            except RequestError as error:
+                self.reply_json(error.status, {"error": str(error)})
         elif path == "/healthz":
             self.reply_json(HTTPStatus.OK, {"ok": True})
         else:
@@ -262,7 +378,7 @@ class Handler(BaseHTTPRequestHandler):
             raise RequestError(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "请求格式不正确。")
         try:
             size = int(self.headers.get("Content-Length", "0"))
-            if not 0 < size <= 2048:
+            if not 0 < size <= 65536:
                 raise ValueError
             data = json.loads(self.rfile.read(size))
             if not isinstance(data, dict):
@@ -276,13 +392,13 @@ class Handler(BaseHTTPRequestHandler):
         seating = self.server.seating
         try:
             data = self.read_json()
+            if path.startswith("/api/admin/"):
+                self.admin_post(path, data)
+                return
             token = self.token()
             cookie = None
             if path == "/api/login":
-                invite = data.get("invite")
-                if not isinstance(invite, str) or not invite.strip():
-                    raise RequestError(HTTPStatus.BAD_REQUEST, "请输入你的个人邀请码。")
-                token = seating.login(invite.strip())
+                token = seating.login(data.get("name"), data.get("email"))
                 cookie = self.session_cookie(token, SESSION_SECONDS)
             elif path == "/api/logout":
                 seating.logout(token)
@@ -300,6 +416,27 @@ class Handler(BaseHTTPRequestHandler):
         except RequestError as error:
             self.reply_json(error.status, {"error": str(error)})
 
+    def admin_post(self, path, data):
+        seating = self.server.seating
+        token = self.token(organizer=True)
+        cookie = None
+        if path == "/api/admin/login":
+            token = seating.admin_login(data.get("username"), data.get("password"))
+            cookie = self.session_cookie(token, SESSION_SECONDS, organizer=True)
+        elif path == "/api/admin/logout":
+            seating.logout(token, organizer=True)
+            self.reply_json(HTTPStatus.OK, {}, self.session_cookie("", 0, organizer=True))
+            return
+        elif path == "/api/admin/event":
+            seating.update_event(token, data)
+        elif path == "/api/admin/registration":
+            seating.save_registration(token, data)
+        elif path == "/api/admin/release":
+            seating.release_reservation(token, data.get("participant_id"), data.get("seat_id"))
+        else:
+            raise RequestError(HTTPStatus.NOT_FOUND, "操作不存在。")
+        self.reply_json(HTTPStatus.OK, seating.admin_snapshot(token), cookie)
+
 
 def main():
     parser = argparse.ArgumentParser(description="Social Seating 线下活动选座")
@@ -310,17 +447,23 @@ def main():
     serve = commands.add_parser("serve")
     serve.add_argument("--port", type=int, default=18766)
     serve.add_argument("--secure-cookie", action="store_true")
-    invite = commands.add_parser("invite")
-    invite.add_argument("count", type=int, nargs="?", default=1)
+    admin = commands.add_parser("admin", help="交互式创建管理员或重置密码")
     args = parser.parse_args()
 
     config = json.loads(args.config.read_text(encoding="utf-8"))
     seating = Seating(config, args.db)
-    if args.command == "invite":
-        if args.count < 1:
-            invite.error("邀请码数量至少为 1。")
-        for name, code in seating.invite(args.count):
-            print(f"{name}  {code}")
+    if args.command == "admin":
+        if not sys.stdin.isatty():
+            admin.error("请在交互式终端运行此命令。")
+        username = input("管理员账号：")
+        password = getpass("管理员密码：")
+        if password != getpass("再次输入密码："):
+            admin.error("两次输入的密码不一致。")
+        try:
+            seating.set_admin(username, password)
+        except ValueError as error:
+            admin.error(str(error))
+        print("管理员账号已保存。")
         return
     with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
         server.seating = seating
