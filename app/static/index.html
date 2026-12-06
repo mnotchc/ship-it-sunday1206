@@ -11,7 +11,13 @@
 </head>
 <body>
   <header class="masthead">
-    <div class="masthead-inner admin-header"><span class="brand">Social Seating</span><a id="profile-link" class="quiet" href="/profile" hidden>我的主页</a></div>
+    <div class="masthead-inner admin-header">
+      <span class="brand">Social Seating</span>
+      <div class="masthead-actions">
+        <a id="profile-link" class="quiet" href="/profile" hidden>我的主页</a>
+        <button type="button" id="logout" class="quiet" hidden>退出登录</button>
+      </div>
+    </div>
   </header>
   <main>
     <section class="event-heading" aria-labelledby="event-name">
@@ -57,7 +63,7 @@
       </section>
       <aside>
         <section class="side-panel" aria-labelledby="my-heading">
-          <div class="card-heading"><h2 id="my-heading">我的座位</h2><button type="button" id="logout" class="quiet" hidden>退出</button></div>
+          <div class="card-heading"><h2 id="my-heading">我的座位</h2></div>
           <p id="my-name" class="muted" hidden></p>
           <p id="my-seat" class="my-seat" hidden></p>
           <button type="button" id="release" class="secondary" hidden>取消预约</button>

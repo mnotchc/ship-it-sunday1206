@@ -2,6 +2,7 @@
 
 const byId = (id) => document.getElementById(id);
 const form = byId("profile-form");
+const logout = byId("profile-logout");
 const editor = new SeatingProfile.Editor(form);
 const endpoint = `/api${location.pathname}`;
 const welcome = new URLSearchParams(location.search).has("welcome");
@@ -29,6 +30,7 @@ async function request(path, data) {
 
 function showProfile(data) {
   byId("profile-signin").hidden = true;
+  logout.hidden = false;
   byId("profile-workspace").hidden = false;
   byId("profile-title").textContent = data.owner ? "我的主页" : data.display_name;
   document.title = `${data.owner ? "我的主页" : data.display_name} · Social Seating`;
@@ -55,7 +57,11 @@ function showProfile(data) {
 }
 
 function showError(error) {
-  if (error.status === 401) byId("profile-signin").hidden = false;
+  if (error.status === 401) {
+    byId("profile-signin").hidden = false;
+    byId("profile-workspace").hidden = true;
+    logout.hidden = true;
+  }
   showNotice(error.status ? error.message : "暂时无法读取或保存资料，请重试。", true);
 }
 
@@ -79,6 +85,17 @@ form.addEventListener("submit", async (event) => {
   } finally {
     submit.disabled = false;
     byId("profile-notice").scrollIntoView({ block: "nearest" });
+  }
+});
+
+logout.addEventListener("click", async () => {
+  logout.disabled = true;
+  try {
+    await request("/api/logout", {});
+    window.location.replace("/");
+  } catch {
+    showNotice("暂时无法退出登录，请重试。", true);
+    logout.disabled = false;
   }
 });
 

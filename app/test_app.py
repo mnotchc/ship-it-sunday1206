@@ -99,7 +99,12 @@ class SeatingTest(unittest.TestCase):
             self.assertTrue(page["profile"]["seat_preferences"])
             self.assertTrue(all(intent["detail"] for intent in page["profile"]["intents"]))
         self.assertEqual(self.request("/api/admin/state", cookie=cookie)[0], 401)
-        self.assertEqual(self.request("/api/logout", {}, cookie)[0], 200)
+        status, signed_out, expired_cookie = self.request("/api/logout", {}, cookie)
+        self.assertEqual(status, 200)
+        self.assertIn("Max-Age=0", expired_cookie)
+        self.assertIsNone(signed_out["me"])
+        self.assertEqual(signed_out["tables"], [])
+        self.assertEqual(self.request("/api/profile", cookie=cookie)[0], 401)
         self.assertEqual(self.change(cookie, "T1-1")[0], 401)
 
     def test_owner_can_edit_profile_and_control_visibility(self):

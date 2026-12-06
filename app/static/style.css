@@ -26,6 +26,7 @@ h2 { font-size: 1rem; }
 .masthead { border-bottom: 1px solid var(--line); }
 .masthead-inner, main { width: min(1200px, 100%); margin-inline: auto; padding-inline: clamp(16px, 4vw, 44px); }
 .masthead-inner { min-height: 64px; display: flex; align-items: center; gap: 12px; }
+.masthead-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .brand { font-size: 1.13rem; font-weight: 750; letter-spacing: -.035em; }
 main { padding-block: clamp(24px, 5vw, 55px) 56px; }
 .event-heading { display: grid; gap: 9px; margin-bottom: 25px; }
