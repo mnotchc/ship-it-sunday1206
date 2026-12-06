@@ -1,8 +1,16 @@
+import re
+
+
 TEXT_FIELDS = (
     "bio", "industry", "current_focus", "experience", "looking_for", "can_share",
     "participation", "exchange", "seat_preferences",
 )
 LIST_FIELDS = ("roles", "skills", "interests", "topics")
+CONTACT = re.compile(r"[^\s,，;；()（）<>@]+@[^\s,，;；()（）<>@]+\.[a-zA-Z]{2,}|(?<!\d)(?:\+?86[- ]?)?1[3-9]\d{9}(?!\d)")
+
+
+def ai_text(value):
+    return CONTACT.sub("", value).strip()
 
 
 def text(value, length):
@@ -34,5 +42,25 @@ def normalize_profile(data):
         if detail and not title:
             raise ValueError("请为填写了说明的活动诉求加上标题。")
         if title:
-            profile["intents"].append({"title": title, "detail": detail})
+            private = intent.get("private", False)
+            if type(private) is not bool:
+                raise ValueError("请检查活动诉求的公开设置。")
+            profile["intents"].append({"title": title, "detail": detail, **({"private": True} if private else {})})
     return profile
+
+
+def shared_profile(profile):
+    if "intents" not in profile:
+        return profile
+    return {**profile, "intents": [intent for intent in profile["intents"] if not intent.get("private")]}
+
+
+def ai_profile(profile):
+    result = {key: ai_text(profile[key]) for key in TEXT_FIELDS if profile.get(key)}
+    for key in LIST_FIELDS:
+        if profile.get(key):
+            result[key] = [value for item in profile[key] if (value := ai_text(item))]
+    if profile.get("intents"):
+        result["intents"] = [{"title": title, **({"detail": ai_text(intent["detail"])} if "detail" in intent else {})}
+                             for intent in profile["intents"] if (title := ai_text(intent["title"]))]
+    return {key: value for key, value in result.items() if value}

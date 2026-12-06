@@ -7,6 +7,8 @@ const aiPreview = byId("ai-preview");
 const aiFeedback = byId("ai-feedback");
 const aiReload = byId("ai-reload");
 const aiCopy = byId("ai-copy");
+const swapDialog = byId("swap-dialog");
+const swapForm = byId("swap-form");
 const popup = byId("map-popup");
 const mapCanvas = byId("map-canvas");
 const mapImage = byId("map-image");
@@ -20,6 +22,8 @@ let linkedSeat = new URLSearchParams(location.search).get("seat");
 let busy = false;
 let refreshId = 0;
 let stale = false;
+let originalPrompt = "";
+let swapTarget;
 
 function node(tag, className, content) {
   const element = document.createElement(tag);
@@ -271,6 +275,12 @@ function renderMapPopup() {
       const occupied = table.seats.some((item) => item.status === "occupied");
       content.append(node("p", "muted", occupied ? "登录后可查看同桌参会者。" : "这桌还没有人预约。"));
     }
+    const ownTable = findSeat(state.me?.seat_id)?.table;
+    if (ownTable && ownTable.id !== table.id && state.phase !== "closed"
+        && table.seats.some((item) => occupantOf(item)?.allow_swaps)) {
+      content.append(button("secondary", "询问整桌换座", () => openSwap({ table_id: table.id },
+        `向 ${table.label} 发送请求。第一个同意的人会与你交换座位。`)));
+    }
   } else {
     content.append(node("p", "muted", statusLabels[seat.status]));
     const person = occupantOf(seat);
@@ -295,6 +305,14 @@ function renderMapPopup() {
     }
     if (seat.status === "occupied" && !state.me) {
       content.append(node("p", "muted", "登录后可查看参会者资料。"));
+    }
+    if (seat.status === "occupied" && person?.allow_swaps && state.phase !== "closed") {
+      if (state.me?.seat_id) {
+        content.append(button("secondary", "请求交换这个座位", () => openSwap({ seat_id: seat.id },
+          `向 ${table.label} · ${seat.number} 号座的预约者发送请求。对方同意后，你们会交换座位。`)));
+      } else if (state.me) {
+        content.append(node("p", "muted", "先预约一个空座，再发起交换。"));
+      }
     }
   }
   popup.hidden = false;
@@ -325,6 +343,18 @@ function renderPeople() {
     item.append(row);
     if (person.profile?.bio) item.append(node("p", "profile-bio", person.profile.bio));
     item.append(profileLink(person));
+    if (state.phase !== "closed" && !state.me.seat_id && person.id !== state.me.id && !person.seat_id && person.allow_preferred) {
+      const waiting = state.preferred?.status === "pending" && state.preferred.target_id === person.id;
+      if (waiting) {
+        item.append(node("span", "muted", "正在等待同桌"));
+      } else {
+        item.append(button("quiet", "优先同桌", () => {
+          if (confirm(`等待 ${person.name} 选座？对方选座后，系统会在有空位时自动为你预约同桌座位。`)) {
+            mutate("/api/preferred", { target_id: person.id }, "已设置优先同桌。可以在「我的座位」取消。");
+          }
+        }));
+      }
+    }
     container.append(item);
   }
 }
@@ -334,6 +364,7 @@ function renderLogin() {
   const name = byId("name");
   const email = byId("email");
   byId("login").hidden = Boolean(state.me);
+  byId("resume-demo").hidden = Boolean(state.me) || !state.can_resume_demo;
   if (state.me) {
     loginDefaults = undefined;
     return;
@@ -399,7 +430,88 @@ function render() {
   renderMap();
   renderPeople();
   renderMapPopup();
+  renderInteractions();
 }
+
+function openSwap(target, description) {
+  swapTarget = target;
+  swapForm.reset();
+  byId("swap-feedback").hidden = true;
+  byId("swap-description").textContent = `${description} 请求 15 分钟内有效。`;
+  swapDialog.showModal();
+}
+
+function seatLabel(id) { return findSeat(id)?.label ?? id; }
+
+function renderInteractions() {
+  const preference = byId("preferred-status");
+  const inbox = byId("swap-inbox");
+  const preferred = state.preferred;
+  preference.replaceChildren();
+  preference.hidden = !preferred;
+  if (preferred) {
+    const name = preferred.target_name || (preferred.target_id ? `参会者 ${String(preferred.target_id).padStart(3, "0")}` : "对方");
+    const messages = {
+      pending: preferred.mutual ? `你和 ${name} 都在等对方。你们可以让其中一人先选空座。` : `等待 ${name} 选座。有同桌空位时会自动预约一席。`,
+      assigned: `已为你安排与 ${name} 同桌。`, full: `${name} 所在桌已满，请另选座位。`,
+      cancelled: "已取消优先同桌。", unavailable: `${name} 的优先同桌等待已结束，请查看当前座位。`,
+    };
+    preference.append(node("h3", "", "优先同桌"), node("p", "muted", messages[preferred.status]));
+    if (preferred.status === "pending") {
+      preference.append(button("quiet", "取消等待", () => mutate("/api/preferred", { target_id: null }, "已取消等待。")));
+    }
+  }
+  const incoming = state.incoming_swaps ?? [];
+  const outgoing = state.outgoing_swaps ?? [];
+  inbox.replaceChildren();
+  inbox.hidden = !incoming.length && !outgoing.length;
+  if (inbox.hidden) return;
+  inbox.append(node("h3", "", "换座请求"));
+  for (const request of incoming) {
+    const name = request.requester_name || `参会者 ${String(request.requester_id).padStart(3, "0")}`;
+    const item = node("div", "swap-item");
+    item.append(node("p", "", `${name} 想用 ${seatLabel(request.from_seat)} 换你的 ${seatLabel(request.target_seat)}。`));
+    if (request.note) item.append(node("p", "muted", request.note));
+    item.append(button("secondary", "同意换座", () => {
+      if (confirm(`确认换到 ${seatLabel(request.from_seat)}？`)) {
+        mutate("/api/swap/accept", { request_id: request.id }, "已交换座位。");
+      }
+    }), button("quiet", "谢绝", () => mutate("/api/swap/decline", { request_id: request.id }, "已结束这条请求。")));
+    inbox.append(item);
+  }
+  const statuses = { pending: "等待回应", accepted: "已交换", declined: "未获同意", cancelled: "已撤回",
+    expired: "已过期", unavailable: "座位或接收状态已变更" };
+  for (const request of outgoing) {
+    const destination = request.target_seat ? seatLabel(request.target_seat)
+      : state.tables.find((table) => table.id === request.target_table)?.label ?? request.target_table;
+    const item = node("div", "swap-item");
+    item.append(node("p", "muted", `发往 ${destination} · ${statuses[request.status]}`));
+    if (request.status === "pending") {
+      item.append(button("quiet", "撤回", () => mutate("/api/swap/cancel", { request_id: request.id }, "已撤回换座请求。")));
+    }
+    inbox.append(item);
+  }
+}
+
+byId("swap-close").addEventListener("click", () => swapDialog.close());
+swapForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (busy) return;
+  const submit = swapForm.querySelector("[type=submit]");
+  const feedback = byId("swap-feedback");
+  const note = new FormData(swapForm).get("note");
+  submit.disabled = feedback.hidden = true;
+  try {
+    if (await mutate("/api/swap/request", { ...swapTarget, note }, "已发送换座请求。")) swapDialog.close();
+    else {
+      feedback.textContent = byId("notice").textContent;
+      feedback.hidden = false;
+    }
+  } finally {
+    submit.disabled = false;
+  }
+});
+byId("resume-demo").addEventListener("click", () => mutate("/api/demo/resume", {}, "已继续上次体验。"));
 
 function confirmRelease() {
   if (busy || !state.me) return;
@@ -419,11 +531,13 @@ async function loadAiPrompt() {
   aiFeedback.textContent = "正在生成最新的座位快照…";
   try {
     const { prompt, uses_demo_profile } = await request("/api/seating-prompt");
+    originalPrompt = prompt;
     aiPreview.value = prompt;
     aiPreview.disabled = false;
     aiCopy.disabled = false;
     aiFeedback.textContent = uses_demo_profile ? "当前预览使用虚构的体验资料，你可以直接修改。" : "";
   } catch (error) {
+    originalPrompt = "";
     aiPreview.value = "";
     aiFeedback.textContent = error.fromServer ? error.message : "加载失败，请重新生成预览。";
   } finally {
@@ -441,14 +555,42 @@ aiPreview.addEventListener("input", () => {
   aiCopy.disabled = !aiPreview.value.trim();
   aiFeedback.textContent = "";
 });
+async function freshAiText() {
+  const edited = aiPreview.value !== originalPrompt;
+  const { prompt } = await request("/api/seating-prompt");
+  const withoutTime = (text) => text.replace(/^  "generated_at": .*\n/m, "");
+  if (edited && withoutTime(prompt) !== withoutTime(originalPrompt)) {
+    throw new Error("选座数据已更新。你的编辑还在框里，请重新生成预览后再复制。");
+  }
+  if (!edited) aiPreview.value = prompt;
+  originalPrompt = prompt;
+  return aiPreview.value;
+}
+
 aiCopy.addEventListener("click", async () => {
+  aiCopy.disabled = aiReload.disabled = aiPreview.readOnly = true;
+  aiFeedback.textContent = "正在核对最新座位…";
+  const ready = freshAiText();
   try {
-    await navigator.clipboard.writeText(aiPreview.value);
+    if (typeof ClipboardItem === "function" && navigator.clipboard?.write) {
+      const content = ready.then((text) => new Blob([text], { type: "text/plain" }));
+      await navigator.clipboard.write([new ClipboardItem({ "text/plain": content })]);
+    } else {
+      await navigator.clipboard.writeText(await ready);
+    }
     aiFeedback.textContent = "已复制。打开你常用的 AI，粘贴后发送。";
   } catch {
-    aiPreview.focus();
-    aiPreview.select();
-    aiFeedback.textContent = "自动复制失败，已选中文本。请用键盘快捷键或长按手动复制。";
+    try {
+      await ready;
+      aiPreview.focus();
+      aiPreview.select();
+      aiFeedback.textContent = "自动复制失败，已选中文本。请用键盘快捷键或长按手动复制。";
+    } catch (error) {
+      aiFeedback.textContent = error.fromServer || error.message.startsWith("选座数据已更新")
+        ? error.message : "暂时无法获取最新座位，请重试。";
+    }
+  } finally {
+    aiCopy.disabled = aiReload.disabled = aiPreview.readOnly = false;
   }
 });
 

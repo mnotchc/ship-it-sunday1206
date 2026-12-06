@@ -132,6 +132,31 @@ class SeatingTest(unittest.TestCase):
         self.assertEqual(self.request("/api/admin/registration", entry, self.admin_cookie())[0], 200)
         self.assertEqual(self.request("/api/profile", cookie=cookie)[1]["display_name"], "体验者")
 
+    def test_demo_resume_keeps_reservation_after_logout_and_session_expiry(self):
+        self.seating.demo_registration = True
+        login = {"name": "体验者", "email": "return@example.com"}
+        status, body, headers = self.http_response("/api/login", login)
+        self.assertEqual(status, 200)
+        person = json.loads(body)["me"]["id"]
+        session, recovery = [value.split(";", 1)[0] for value in headers.get_all("Set-Cookie")]
+        self.assertIn("seating_demo=", recovery)
+        self.assertEqual(self.change(session, "T4-1")[0], 200)
+        status, state, _ = self.request("/api/logout", {}, f"{session}; {recovery}")
+        self.assertEqual(status, 200)
+        self.assertIsNone(state["me"])
+        self.assertTrue(state["can_resume_demo"])
+        self.assertEqual(self.request("/api/profile", cookie=session)[0], 401)
+        self.assertEqual(self.request("/api/demo/resume", {})[0], 401)
+
+        status, resumed, cookie = self.request("/api/demo/resume", {}, recovery)
+        self.assertEqual(status, 200)
+        self.assertEqual((resumed["me"]["id"], resumed["me"]["seat_id"]), (person, "T4-1"))
+        with closing(self.seating.connect()) as db, db:
+            db.execute("UPDATE sessions SET expires_at = 0 WHERE participant_id = ?", (person,))
+        expired = f"{cookie.split(';', 1)[0]}; {recovery}"
+        self.assertTrue(self.request("/api/state", cookie=expired)[1]["can_resume_demo"])
+        self.assertEqual(self.request("/api/login", login, expired)[1]["me"]["id"], person)
+
     def test_owner_can_edit_profile_and_control_visibility(self):
         owner, other = self.logins(2)
         _, page, _ = self.request("/api/profile", cookie=owner)
@@ -200,6 +225,32 @@ class SeatingTest(unittest.TestCase):
         self.assertTrue(latest["fictional_examples"])
         self.assertTrue(all("虚构示例" in sample["name"] for sample in latest["fictional_examples"]))
 
+    def test_ai_export_requires_consent_and_excludes_private_intents(self):
+        owner, viewer = self.logins(2)
+        profile = {"public_name": "可公开昵称", "visible": True, "profile": {
+            "bio": "可以分享测试工具。写到 do-not-export@example.com。",
+            "intents": [{"title": "技术交流", "detail": "愿意聊测试"},
+                        {"title": "只给本人看", "detail": "私人计划", "private": True}],
+        }}
+        self.assertEqual(self.request("/api/profile", profile, owner)[0], 200)
+        seat_prompt = "/api/seating-prompt"
+        self.assertNotIn("可公开昵称", self.request(seat_prompt, cookie=viewer)[1]["prompt"])
+        self.assertEqual(self.request("/api/profile", {**profile, "ai_export": True}, owner)[0], 200)
+        prompt = self.request(seat_prompt, cookie=viewer)[1]["prompt"]
+        snapshot = json.loads(prompt.split("【选座数据快照】\n", 1)[1].split("\n【数据结束】", 1)[0])
+        participant, = snapshot["participants"]
+        self.assertEqual(participant["display_name"], "可公开昵称")
+        self.assertIsNone(participant["seat_id"])
+        self.assertEqual(participant["profile"]["intents"], [{"title": "技术交流", "detail": "愿意聊测试"}])
+        self.assertNotIn("do-not-export@example.com", prompt)
+        person_id = self.request("/api/profile", cookie=owner)[1]["id"]
+        self.assertNotIn("私人计划", json.dumps(self.request(f"/api/profile/{person_id}", cookie=viewer)[1], ensure_ascii=False))
+        self.assertIn("私人计划", self.request(seat_prompt, cookie=owner)[1]["prompt"])
+        self.assertEqual(self.request("/api/profile", {**profile, "ai_export": False}, owner)[0], 200)
+        self.assertNotIn("可公开昵称", self.request(seat_prompt, cookie=viewer)[1]["prompt"])
+        self.assertEqual(self.request("/api/profile", {**profile, "visible": False, "ai_export": True}, owner)[0], 200)
+        self.assertNotIn("可公开昵称", self.request(seat_prompt, cookie=viewer)[1]["prompt"])
+
     def test_admin_can_edit_profile_and_preserves_the_owners_privacy(self):
         owner, other = self.logins(2)
         page = self.request("/api/profile", cookie=owner)[1]
@@ -262,6 +313,91 @@ class SeatingTest(unittest.TestCase):
             settings[key] = (now + timedelta(hours=hours)).isoformat()
         self.assertEqual(self.request("/api/admin/event", settings, admin)[0], 200)
         self.assertEqual(self.change(cookie, "T1-1")[0], 409)
+
+    def test_preferred_seating_respects_fifo_capacity_and_does_not_follow_moves(self):
+        target, *waiters = self.logins(5)
+        target_id = self.request("/api/profile", cookie=target)[1]["id"]
+        for waiter in waiters:
+            self.assertEqual(self.request("/api/preferred", {"target_id": target_id}, waiter)[0], 200)
+        self.assertIsNone(self.request("/api/state", cookie=target)[1]["preferred"])
+        self.assertEqual(self.change(target, "T4-1")[0], 200)
+        for waiter, expected in zip(waiters, ("T4-2", "T4-3", "T4-4", None)):
+            state = self.request("/api/state", cookie=waiter)[1]
+            self.assertEqual(state["me"]["seat_id"], expected)
+            self.assertEqual(state["preferred"]["status"], "assigned" if expected else "full")
+        self.assertEqual(self.change(target, "T5-1", "T4-1")[0], 200)
+        self.assertEqual(self.request("/api/state", cookie=waiters[0])[1]["me"]["seat_id"], "T4-2")
+
+    def test_preferred_seating_supports_mutual_waiting_and_cancellation(self):
+        first, second, third = self.logins(3)
+        first_id = self.request("/api/profile", cookie=first)[1]["id"]
+        second_id = self.request("/api/profile", cookie=second)[1]["id"]
+        path = "/api/preferred"
+        self.assertEqual(self.request(path, {"target_id": first_id}, first)[0], 400)
+        self.assertEqual(self.request(path, {"target_id": second_id}, first)[0], 200)
+        self.assertTrue(self.request(path, {"target_id": first_id}, second)[1]["preferred"]["mutual"])
+        self.assertEqual(self.request(path, {"target_id": second_id}, third)[0], 200)
+        settings = {"public_name": "测试昵称", "visible": False, "profile": {}, "allow_preferred": False}
+        self.assertEqual(self.request("/api/profile", settings, second)[0], 200)
+        self.assertEqual(self.request("/api/state", cookie=first)[1]["preferred"]["status"], "unavailable")
+        self.assertEqual(self.request(path, {"target_id": second_id}, third)[0], 409)
+        self.assertEqual(self.request(path, {"target_id": first_id}, third)[0], 200)
+        self.assertEqual(self.change(third, "T6-1")[1]["preferred"]["status"], "cancelled")
+        self.assertEqual(self.change(first, "T4-1")[0], 200)
+        self.assertEqual(self.request("/api/state", cookie=second)[1]["me"]["seat_id"], "T4-2")
+        self.assertEqual(self.request("/api/state", cookie=third)[1]["me"]["seat_id"], "T6-1")
+
+    def test_direct_swap_is_private_and_invalidates_after_a_move(self):
+        sender, recipient, outsider = self.logins(3)
+        self.assertEqual(self.change(sender, "T4-1")[0], 200)
+        self.assertEqual(self.change(recipient, "T5-1")[0], 200)
+        status, sent, _ = self.request("/api/swap/request", {"seat_id": "T5-1", "note": "测试请求"}, sender)
+        self.assertEqual(status, 200)
+        request_id = sent["outgoing_swaps"][0]["id"]
+        self.assertEqual(self.request("/api/state", cookie=outsider)[1]["incoming_swaps"], [])
+        self.assertEqual(self.request("/api/swap/accept", {"request_id": request_id}, outsider)[0], 404)
+        self.assertEqual(self.request("/api/state", cookie=recipient)[1]["incoming_swaps"][0]["note"], "测试请求")
+        self.assertEqual(self.change(recipient, "T5-2", "T5-1")[0], 200)
+        self.assertEqual(self.request("/api/swap/accept", {"request_id": request_id}, recipient)[0], 409)
+        self.assertEqual(self.request("/api/state", cookie=sender)[1]["me"]["seat_id"], "T4-1")
+
+        _, sent, _ = self.request("/api/swap/request", {"seat_id": "T5-2"}, sender)
+        data = {"request_id": sent["outgoing_swaps"][0]["id"]}
+        self.assertEqual(self.request("/api/swap/accept", data, recipient)[1]["me"]["seat_id"], "T4-1")
+        state = self.request("/api/state", cookie=sender)[1]
+        self.assertEqual((state["me"]["seat_id"], state["outgoing_swaps"][0]["status"]), ("T5-2", "accepted"))
+        _, sent, _ = self.request("/api/swap/request", {"seat_id": "T4-1"}, sender)
+        data = {"request_id": sent["outgoing_swaps"][0]["id"]}
+        self.assertEqual(self.request("/api/swap/decline", data, recipient)[0], 200)
+        self.assertEqual(self.request("/api/state", cookie=sender)[1]["outgoing_swaps"][0]["status"], "declined")
+        _, sent, _ = self.request("/api/swap/request", {"table_id": "T4"}, sender)
+        data = {"request_id": sent["outgoing_swaps"][0]["id"]}
+        with closing(self.seating.connect()) as db, db:
+            db.execute("UPDATE swap_requests SET expires_at = 0 WHERE id = ?", (data["request_id"],))
+        self.assertEqual(self.request("/api/state", cookie=recipient)[1]["incoming_swaps"], [])
+        self.assertEqual(self.request("/api/swap/accept", data, recipient)[0], 409)
+
+    def test_table_swap_acceptance_has_only_one_winner(self):
+        sender, first, second = self.logins(3)
+        self.assertEqual(self.change(sender, "T4-1")[0], 200)
+        self.assertEqual(self.change(first, "T5-1")[0], 200)
+        self.assertEqual(self.change(second, "T5-2")[0], 200)
+        status, sent, _ = self.request("/api/swap/request", {"table_id": "T5"}, sender)
+        self.assertEqual(status, 200)
+        data = {"request_id": sent["outgoing_swaps"][0]["id"]}
+        self.assertEqual(self.request("/api/swap/request", {"table_id": "T5"}, sender)[0], 409)
+        self.assertTrue(all(self.request("/api/state", cookie=cookie)[1]["incoming_swaps"] for cookie in (first, second)))
+        barrier = Barrier(2)
+
+        def accept(cookie):
+            barrier.wait(timeout=5)
+            return self.request("/api/swap/accept", data, cookie)[0]
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(sorted(pool.map(accept, (first, second))), [200, 409])
+        seats = {self.request("/api/state", cookie=cookie)[1]["me"]["seat_id"] for cookie in (sender, first, second)}
+        self.assertEqual(seats, {"T4-1", "T5-1", "T5-2"})
+        self.assertIn(self.request("/api/state", cookie=sender)[1]["me"]["seat_id"], {"T5-1", "T5-2"})
 
     def test_admin_links_existing_identity_and_edits_layout(self):
         admin = self.admin_cookie()

@@ -141,6 +141,11 @@ dialog::backdrop { background: #19291da0; }
 #ai-dialog { width: min(680px, calc(100% - 28px)); }
 #ai-dialog .dialog-actions { flex-wrap: wrap; }
 #ai-preview { min-height: 120px; max-height: 40vh; resize: vertical; }
+.seat-interactions { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.seat-interactions h3 { margin-bottom: 6px; }
+.swap-item + .swap-item { margin-top: 10px; }
+.swap-item button { margin: 4px 4px 0 0; }
+.profile-import > div { margin-top: 12px; }
 
 .admin-header, .admin-actions { display: flex; justify-content: space-between; flex-wrap: wrap; align-items: center; gap: 10px; }
 .admin-header a, .admin-actions a { color: var(--green-dark); }

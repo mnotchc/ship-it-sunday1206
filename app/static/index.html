@@ -71,6 +71,9 @@
           <p id="my-seat" class="my-seat" hidden></p>
           <button type="button" id="release" class="secondary" hidden>取消预约</button>
           <button type="button" id="ai-seating" class="secondary" hidden>让我的 AI 帮我选座</button>
+          <div id="preferred-status" class="seat-interactions" hidden></div>
+          <section id="swap-inbox" class="seat-interactions" aria-label="换座请求" hidden></section>
+          <button type="button" id="resume-demo" class="primary" hidden>继续上次体验</button>
           <form id="login" hidden>
             <p class="muted" id="login-description">用报名姓名和邮箱登录后，即可查看座位和参会者。</p>
             <label for="name" id="login-name-label">报名姓名</label>
@@ -97,10 +100,22 @@
       </div>
     </form>
   </dialog>
+  <dialog id="swap-dialog" aria-labelledby="swap-title">
+    <form id="swap-form" method="dialog" class="settings-form">
+      <h2 id="swap-title">发起换座请求</h2>
+      <p id="swap-description"></p>
+      <label>给对方的说明（选填） <textarea name="note" rows="2" maxlength="160"></textarea></label>
+      <p id="swap-feedback" class="notice error" role="status" hidden></p>
+      <div class="dialog-actions">
+        <button type="button" id="swap-close" class="quiet">关闭</button>
+        <button type="submit" class="primary">发送请求</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="ai-dialog" aria-labelledby="ai-title">
     <form method="dialog">
       <h2 id="ai-title">让我的 AI 帮我选座</h2>
-      <p>预览包含你已保存的资料和当前座位状态。你可以删掉不想分享的内容，再复制给信任的 AI。拿到建议后，回网站确认空位并预约。</p>
+      <p>预览包含你已保存的资料、其他参会者允许 AI 使用的公开资料及座位状态。你可以删掉不想分享的内容，再复制给信任的 AI。拿到建议后，回网站确认空位并预约。</p>
       <label for="ai-preview">选座 Prompt 预览</label>
       <textarea id="ai-preview" rows="12" spellcheck="false" disabled></textarea>
       <p id="ai-feedback" role="status"></p>

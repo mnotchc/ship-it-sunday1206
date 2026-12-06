@@ -38,7 +38,7 @@ try {
     }
 
     $artifact = Join-Path ([IO.Path]::GetTempPath()) "social-seating-$release.tar.gz"
-    & git archive --format=tar.gz "--output=$artifact" $revision -- app/app.py app/profiles.py app/venue.py app/event.json app/static
+    & git archive --format=tar.gz "--output=$artifact" $revision -- app/app.py app/coordination.py app/profiles.py app/venue.py app/event.json app/static
     if ($LASTEXITCODE -ne 0) { throw '生成发布包失败。' }
 
     Invoke-Remote 'prepare' $release

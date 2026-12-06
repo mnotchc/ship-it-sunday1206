@@ -18,13 +18,16 @@ import sys
 import time
 from urllib.parse import parse_qs, urlsplit
 
-from profiles import normalize_profile, text as profile_text
+import coordination
+from coordination import RequestError
+from profiles import ai_profile, ai_text, normalize_profile, shared_profile, text as profile_text
 from venue import Venue, required_text, upgrade_grid
 
 
 ROOT = Path(__file__).resolve().parent
-VERSION = "0.0.17"
+VERSION = "0.0.18"
 SESSION_SECONDS = 86400
+DEMO_RECOVERY_SECONDS = 30 * SESSION_SECONDS
 PNG_LIMIT = 5 * 1024 * 1024
 MAP_CACHE = "public, max-age=31536000, immutable"
 STATIC_FILES = {
@@ -40,12 +43,6 @@ STATIC_FILES = {
     "/venue-editor.js": ("venue-editor.js", "text/javascript; charset=utf-8"),
 }
 PROFILE_PATH = re.compile(r"/profile/([1-9][0-9]{0,17})")
-
-
-class RequestError(Exception):
-    def __init__(self, status, message):
-        self.status = status
-        super().__init__(message)
 
 
 def digest(value):
@@ -124,6 +121,11 @@ class Seating:
                     name TEXT NOT NULL,
                     email TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS demo_recovery (
+                    token_hash TEXT PRIMARY KEY,
+                    participant_id INTEGER NOT NULL REFERENCES demo_registrations(participant_id) ON DELETE CASCADE,
+                    expires_at INTEGER NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS profiles (
                     participant_id INTEGER PRIMARY KEY REFERENCES participants(id),
                     details TEXT NOT NULL,
@@ -149,6 +151,7 @@ class Seating:
                     expires_at INTEGER NOT NULL
                 );
             """)
+            db.executescript(coordination.SCHEMA)
             db.execute("BEGIN IMMEDIATE")
             stored_event = db.execute("SELECT id FROM event").fetchone()
             if stored_event is None:
@@ -229,15 +232,57 @@ class Seating:
                 raise RequestError(HTTPStatus.UNAUTHORIZED, "姓名和邮箱与报名记录不匹配，请向主办方确认。")
             return self.start_session(db, person["participant_id"])
 
-    def join_demo(self, token, name, email):
+    def join_demo(self, token, name, email, ticket=""):
         name, email = self.registration_fields(name, email)
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             if self.identity(db, token) is not None:
                 return token
+            previous = self.recovery_participant(db, ticket)
+            if previous is not None and db.execute("SELECT 1 FROM demo_registrations WHERE participant_id = ? AND name = ? AND email = ?",
+                                                   (previous, name, email)).fetchone():
+                return self.start_session(db, previous)
             person = self.create_participant(db, name)
             db.execute("INSERT INTO demo_registrations VALUES (?, ?, ?)", (person, name, email))
             return self.start_session(db, person)
+
+    @staticmethod
+    def recovery_participant(db, ticket):
+        if not ticket:
+            return None
+        row = db.execute("SELECT participant_id FROM demo_recovery WHERE token_hash = ? AND expires_at > ?",
+                         (digest(ticket), int(time.time()))).fetchone()
+        return row["participant_id"] if row else None
+
+    def remember_demo(self, token, ticket):
+        if not self.demo_registration or not token:
+            return None
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            person = self.identity(db, token)
+            if person is None or not db.execute("SELECT 1 FROM demo_registrations WHERE participant_id = ?", (person,)).fetchone():
+                return None
+            if self.recovery_participant(db, ticket) == person:
+                return None
+            new_ticket = secrets.token_urlsafe(32)
+            now = int(time.time())
+            db.execute("DELETE FROM demo_recovery WHERE expires_at <= ? OR token_hash = ?", (now, digest(ticket)))
+            db.execute("INSERT INTO demo_recovery VALUES (?, ?, ?)", (digest(new_ticket), person, now + DEMO_RECOVERY_SECONDS))
+            return new_ticket
+
+    def resume_demo(self, ticket):
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            person = self.recovery_participant(db, ticket) if self.demo_registration else None
+            if person is None:
+                raise RequestError(HTTPStatus.UNAUTHORIZED, "该浏览器的体验记录已失效，请重新进入活动。")
+            return self.start_session(db, person)
+
+    def can_resume_demo(self, ticket):
+        if not self.demo_registration or not ticket:
+            return False
+        with closing(self.connect()) as db:
+            return self.recovery_participant(db, ticket) is not None
 
     @staticmethod
     def start_session(db, subject, organizer=False):
@@ -309,10 +354,10 @@ class Seating:
                 label = next(table["label"] for table in layout.tables if table["id"] == table_id)
                 seat = {"id": row["seat_id"], "label": f"{label} · {number} 号座"}
             result = {"id": target, "display_name": row["public_name"] or self.participant_name(target),
-                      "owner": owner, "seat": seat, "profile": profile if owner or visible else {}}
+                      "owner": owner, "seat": seat, "profile": profile if owner else shared_profile(profile) if visible else {}}
             if owner:
                 result.update(public_name=row["public_name"] or "", registered_name=row["name"], email=row["email"],
-                              visible=visible)
+                              visible=visible, **coordination.preferences(db, viewer))
                 template = self.demo_profile_for(db, viewer, profile)
                 if template:
                     result["demo_profile_template"] = template
@@ -324,9 +369,13 @@ class Seating:
             person = self.identity(db, token)
             if person is None:
                 raise RequestError(HTTPStatus.UNAUTHORIZED, "请先登录活动，再保存个人资料。")
-            if set(data) != {"profile", "public_name", "visible"} or type(data["visible"]) is not bool:
+            required = {"profile", "public_name", "visible"}
+            prefs = {key: data[key] for key in coordination.PREFERENCES if key in data}
+            if set(data) != required | prefs.keys() or any(type(data[key]) is not bool for key in ("visible", *prefs)):
                 raise RequestError(HTTPStatus.BAD_REQUEST, "资料格式不正确，请刷新后重试。")
             self.write_profile(db, person, data, data["visible"])
+            if prefs:
+                coordination.save_preferences(db, person, prefs)
 
     @staticmethod
     def write_profile(db, participant_id, data, visible):
@@ -355,13 +404,15 @@ class Seating:
             occupants = {}
             me = None
             for row in db.execute("""
-                SELECT participants.id, public_name, seat_id, details, visible
+                SELECT participants.id, public_name, seat_id, details, visible, allow_preferred, allow_swaps
                 FROM participants LEFT JOIN reservations ON participants.id = reservations.participant_id
                 LEFT JOIN profiles ON participants.id = profiles.participant_id
+                LEFT JOIN participant_preferences ON participants.id = participant_preferences.participant_id
                 ORDER BY participants.id
             """):
                 person = {"id": row["id"], "name": row["public_name"] or self.participant_name(row["id"]),
-                          "seat_id": row["seat_id"]}
+                          "seat_id": row["seat_id"], "allow_preferred": row["allow_preferred"] != 0,
+                          "allow_swaps": row["allow_swaps"] != 0}
                 profile, visible = self.profile_data(row)
                 summary = {key: profile[key] for key in ("bio", "roles") if profile.get(key)} if visible else {}
                 people.append({**person, "profile": summary} if summary else person)
@@ -369,6 +420,7 @@ class Seating:
                     me = person
                 if person["seat_id"]:
                     occupants[person["seat_id"]] = person
+            interactions = coordination.personal_state(db, viewer, int(time.time()))
 
         tables = []
         for table in layout.tables:
@@ -379,7 +431,7 @@ class Seating:
                     status = "mine" if me and me["seat_id"] == seat["id"] else "occupied"
                 seats.append({**seat, "status": status, "occupant": occupants.get(seat["id"])})
             tables.append({**table, "seats": seats})
-        return {**event_state, "tables": tables, "participants": people, "me": me}
+        return {**event_state, "tables": tables, "participants": people, "me": me, **interactions}
 
     def ai_seating_prompt(self, token):
         with closing(self.connect()) as db, db:
@@ -396,6 +448,18 @@ class Seating:
             reservations = {row["participant_id"]: row["seat_id"] for row in db.execute("SELECT * FROM reservations")}
             occupied = set(reservations.values())
             own_seat = reservations.get(viewer)
+            authorized_people = []
+            for row in db.execute("""SELECT participants.id, public_name, details FROM participants
+                JOIN profiles ON participants.id = profiles.participant_id
+                JOIN participant_preferences ON participants.id = participant_preferences.participant_id
+                WHERE participants.id <> ? AND visible = 1 AND ai_export = 1 ORDER BY participants.id
+            """, (viewer,)):
+                authorized_people.append({"ref": self.participant_name(row["id"]),
+                                          "display_name": ai_text(row["public_name"] or "") or self.participant_name(row["id"]),
+                                          "seat_id": reservations.get(row["id"]),
+                                          "profile": ai_profile(shared_profile(json.loads(row["details"])))})
+            preferred = db.execute("SELECT target_id FROM preferred_seating WHERE participant_id = ? AND status = 'pending'",
+                                   (viewer,)).fetchone()
             examples = []
             if self.demo_registration:
                 sample_names = {row["id"]: row["public_name"] for row in db.execute("""
@@ -407,7 +471,7 @@ class Seating:
                 for (participant_id, name), details in self.public_profiles.items():
                     if participant_id != viewer and sample_names.get(participant_id) in (name, f"{name}（示例）"):
                         examples.append({"name": f"{name}（虚构示例）", "seat_id": reservations.get(participant_id),
-                                         "profile": normalize_profile(details)})
+                                         "profile": ai_profile(details)})
 
         tables = []
         for table in layout.tables:
@@ -418,17 +482,19 @@ class Seating:
                 seats.append({"seat_id": seat_id, "number": seat["number"],
                               "status": "mine" if seat_id == own_seat else status})
             tables.append({"table": table["label"], "map_x": table["x"], "map_y": table["y"], "seats": seats})
-        current_user = {"profile": {key: value for key, value in (demo_profile or profile).items() if value},
-                        "seat_id": own_seat}
+        current_user = {"profile": ai_profile(demo_profile or profile), "seat_id": own_seat}
         if demo_profile:
             current_user["profile_source"] = "虚构的路演示例资料"
+        if preferred:
+            current_user["preferred_participant"] = self.participant_name(preferred["target_id"])
         context = {
             "generated_at": now.isoformat(timespec="seconds"),
             "event": {**layout.event, "seating_phase": phase},
             "current_user": current_user,
             "tables": tables,
+            "participants": authorized_people,
             "fictional_examples": examples,
-            "seating_rules": "每人一个座位。开放后可预约空座或换到空座，保留座和他人已预约的座位不可选。",
+            "seating_rules": "每人一个座位。开放后可预约或换到空座。已占用座位需对方同意后交换。",
         }
         instructions = """你是我的活动选座助手。根据我这次想做的事（current_user.profile），结合地图位置、空位和同桌资料，选一个你觉得合适的空座。map_x 和 map_y 是桌子在底图上的相对坐标，从左上角算起。
 
@@ -459,6 +525,7 @@ class Seating:
                 raise RequestError(HTTPStatus.CONFLICT, "你的座位已更新，请查看当前位置后再操作。")
             if target is None:
                 db.execute("DELETE FROM reservations WHERE participant_id = ?", (person,))
+                coordination.refresh_swaps(db, int(time.time()))
                 return
             seat = layout.seats.get(target)
             if seat is None or seat["blocked"]:
@@ -469,6 +536,31 @@ class Seating:
                 INSERT INTO reservations VALUES (?, ?)
                 ON CONFLICT (participant_id) DO UPDATE SET seat_id = excluded.seat_id
             """, (person, target))
+            coordination.cancel_preferred(db, person)
+            coordination.assign_preferred(db, layout, person, target)
+            coordination.refresh_swaps(db, int(time.time()))
+
+    def update_coordination(self, token, action, data):
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            person = self.identity(db, token)
+            if person is None:
+                raise RequestError(HTTPStatus.UNAUTHORIZED, "请先登录活动。")
+            if action == "preferred" and set(data) != {"target_id"}:
+                raise RequestError(HTTPStatus.BAD_REQUEST, "请选择优先同桌对象。")
+            layout = Venue(self.settings(db))
+            now = datetime.now(timezone.utc)
+            if layout.phase(now) == "closed" and (action in {"request", "accept"}
+                                                  or action == "preferred" and data["target_id"] is not None):
+                raise RequestError(HTTPStatus.CONFLICT, "选座还未开放。")
+            if action == "preferred":
+                coordination.set_preferred(db, person, data["target_id"])
+            else:
+                coordination.refresh_swaps(db, int(now.timestamp()))
+                if action == "request":
+                    coordination.request_swap(db, layout, person, data, int(now.timestamp()))
+                else:
+                    coordination.respond_to_swap(db, layout, person, action, data.get("request_id"), int(now.timestamp()))
 
     @staticmethod
     def registration_fields(name, email):
@@ -613,6 +705,7 @@ class Seating:
             result = db.execute("DELETE FROM reservations WHERE participant_id = ? AND seat_id = ?", (participant_id, seat_id))
             if result.rowcount != 1:
                 raise RequestError(HTTPStatus.CONFLICT, "预约已经变更，请刷新名单后再操作。")
+            coordination.refresh_swaps(db, int(time.time()))
 
     def delete_participant(self, token, participant_id):
         with closing(self.connect()) as db, db:
@@ -620,6 +713,7 @@ class Seating:
             self.require_admin(db, token)
             if type(participant_id) is not int or not 0 < participant_id < 2**63:
                 raise RequestError(HTTPStatus.BAD_REQUEST, "请选择要删除的参会账号。")
+            coordination.invalidate_target(db, participant_id)
             for table in ("reservations", "sessions", "profiles", "registrations", "demo_registrations"):
                 db.execute(f"DELETE FROM {table} WHERE participant_id = ?", (participant_id,))
             result = db.execute("DELETE FROM participants WHERE id = ?", (participant_id,))
@@ -627,23 +721,27 @@ class Seating:
                 raise RequestError(HTTPStatus.NOT_FOUND, "参会账号已不存在，请刷新名单。")
             db.execute("UPDATE participant_id_floor SET last_deleted_id = MAX(last_deleted_id, ?) WHERE id = 1",
                        (participant_id,))
+            coordination.refresh_swaps(db, int(time.time()))
 
 
 class Handler(BaseHTTPRequestHandler):
     def log_request(self, code="-", size="-"):
         pass
 
-    def token(self, organizer=False):
+    def token(self, organizer=False, demo=False):
         cookie = SimpleCookie()
         try:
             cookie.load(self.headers.get("Cookie", ""))
         except CookieError:
             return ""
-        session = cookie.get("seating_admin" if organizer else "seating_session")
+        key = "seating_demo" if demo else "seating_admin" if organizer else "seating_session"
+        session = cookie.get(key)
         return session.value if session else ""
 
-    def session_cookie(self, token, max_age, organizer=False):
+    def session_cookie(self, token, max_age, organizer=False, demo=False):
         key, path = ("seating_admin", "/api/admin") if organizer else ("seating_session", "/")
+        if demo:
+            key = "seating_demo"
         cookie = f"{key}={token}; Path={path}; Max-Age={max_age}; HttpOnly; SameSite=Lax"
         return cookie + ("; Secure" if self.server.secure_cookie else "")
 
@@ -657,13 +755,24 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("ETag", etag)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' blob:; style-src-attr 'unsafe-inline'; frame-ancestors 'none'")
-        if cookie:
-            self.send_header("Set-Cookie", cookie)
+        for value in (cookie,) if isinstance(cookie, str) else cookie or ():
+            self.send_header("Set-Cookie", value)
         self.end_headers()
         self.wfile.write(body)
 
     def reply_json(self, status, data, cookie=None):
         self.reply(status, json.dumps(data, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8", cookie)
+
+    def reply_state(self, token, ticket, cookies=None):
+        seating = self.server.seating
+        state = seating.snapshot(token)
+        if state["me"] is None and seating.can_resume_demo(ticket):
+            state["can_resume_demo"] = True
+        elif state["me"] is not None and not ticket:
+            recovered = seating.remember_demo(token, ticket)
+            if recovered:
+                cookies = [*(cookies or []), self.session_cookie(recovered, DEMO_RECOVERY_SECONDS, demo=True)]
+        self.reply_json(HTTPStatus.OK, state, cookies)
 
     def reply_map(self, path, version):
         seating = self.server.seating
@@ -694,7 +803,7 @@ class Handler(BaseHTTPRequestHandler):
             filename, content_type = STATIC_FILES[path]
             self.reply(HTTPStatus.OK, (ROOT / "static" / filename).read_bytes(), content_type)
         elif path == "/api/state":
-            self.reply_json(HTTPStatus.OK, self.server.seating.snapshot(self.token()))
+            self.reply_state(self.token(), self.token(demo=True))
         elif path == "/api/seating-prompt":
             try:
                 self.reply_json(HTTPStatus.OK, self.server.seating.ai_seating_prompt(self.token()))
@@ -747,31 +856,47 @@ class Handler(BaseHTTPRequestHandler):
                 self.admin_post(path, data)
                 return
             token = self.token()
-            cookie = None
+            ticket = self.token(demo=True)
+            cookies = []
             if path == "/api/login":
                 name, email = data.get("name"), data.get("email")
                 if seating.demo_registration:
-                    token = seating.join_demo(token, name, email)
+                    token = seating.join_demo(token, name, email, ticket)
+                    new_ticket = seating.remember_demo(token, ticket)
+                    if new_ticket:
+                        ticket = new_ticket
+                        cookies.append(self.session_cookie(ticket, DEMO_RECOVERY_SECONDS, demo=True))
                 else:
                     token = seating.login(name, email)
-                cookie = self.session_cookie(token, SESSION_SECONDS)
+                cookies.insert(0, self.session_cookie(token, SESSION_SECONDS))
+            elif path == "/api/demo/resume":
+                token = seating.resume_demo(ticket)
+                cookies.append(self.session_cookie(token, SESSION_SECONDS))
             elif path == "/api/logout":
+                new_ticket = seating.remember_demo(token, ticket)
+                if new_ticket:
+                    ticket = new_ticket
+                    cookies.append(self.session_cookie(ticket, DEMO_RECOVERY_SECONDS, demo=True))
                 seating.logout(token)
                 token = ""
-                cookie = self.session_cookie("", 0)
+                cookies.insert(0, self.session_cookie("", 0))
             elif path == "/api/seat":
                 if set(data) != {"seat_id", "expected_seat_id"} or any(
                     value is not None and not isinstance(value, str) for value in data.values()
                 ):
                     raise RequestError(HTTPStatus.BAD_REQUEST, "座位信息不完整，请刷新后重试。")
                 seating.change_seat(token, data["seat_id"], data["expected_seat_id"])
+            elif path == "/api/preferred":
+                seating.update_coordination(token, "preferred", data)
+            elif path in {"/api/swap/request", "/api/swap/accept", "/api/swap/decline", "/api/swap/cancel"}:
+                seating.update_coordination(token, path.rsplit("/", 1)[-1], data)
             elif path == "/api/profile":
                 seating.save_profile(token, data)
                 self.reply_json(HTTPStatus.OK, seating.profile_page(token))
                 return
             else:
                 raise RequestError(HTTPStatus.NOT_FOUND, "操作不存在。")
-            self.reply_json(HTTPStatus.OK, seating.snapshot(token), cookie)
+            self.reply_state(token, ticket, cookies)
         except RequestError as error:
             self.reply_json(error.status, {"error": str(error)})
 
