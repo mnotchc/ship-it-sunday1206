@@ -52,8 +52,9 @@
               <button id="event-reload" class="quiet" type="button" hidden>重新加载已保存的设置</button>
             </div>
             <div class="map-scroll" tabindex="0" aria-label="可编辑会场地图">
-              <div class="map-canvas" id="editor-canvas">
+              <div class="map-canvas" id="editor-canvas" tabindex="-1">
                 <img class="map-image" id="editor-image" alt="会场底图预览" draggable="false">
+                <div id="editor-connections" class="map-connections" aria-hidden="true"></div>
                 <div id="editor-markers" class="map-markers"></div>
               </div>
             </div>
@@ -68,6 +69,7 @@
               <button class="secondary" id="editor-drag" type="button" aria-pressed="true">拖动位置</button>
               <button class="secondary" id="editor-remove" type="button" aria-pressed="false">移除</button>
             </div>
+            <button class="quiet" id="editor-undo" type="button" aria-keyshortcuts="Control+Z Meta+Z" disabled>撤回添加（Ctrl+Z）</button>
             <label>统一点击半径 <output id="editor-radius-value" for="editor-radius"></output>
               <input id="editor-radius" type="range" min="0.6" max="5" step="0.1" value="1.4">
             </label>

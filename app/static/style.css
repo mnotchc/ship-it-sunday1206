@@ -53,6 +53,9 @@ aside { display: grid; gap: 14px; min-width: 0; }
 .map-scroll { overflow: auto; max-height: min(66vh, 690px); border-radius: 8px; border: 1px solid #dce6d9; background: #f1f5ed; touch-action: pan-x pan-y; }
 .map-canvas { position: relative; width: calc(100% * var(--map-scale, 1)); min-width: calc(760px * var(--map-scale, 1)); user-select: none; }
 .map-image { display: block; width: 100%; height: auto; }
+.map-connections { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.seat-connection { position: absolute; height: 1px; transform-origin: left center; background: #527b62; opacity: .46; }
+.seat-connection.active { height: 2px; background: #1d643a; opacity: .88; }
 .map-markers { position: absolute; inset: 0; }
 .map-marker { position: absolute; transform: translate(-50%, -50%); }
 .map-table { min-width: 30px; min-height: 26px; padding: 2px 6px; border: 1px solid #81a086; border-radius: 5px; background: #e5f0e1; color: var(--green-dark); font-size: .78rem; font-weight: 750; }
