@@ -10,7 +10,7 @@
 </head>
 <body>
   <header class="masthead">
-    <div class="masthead-inner"><span class="brand">Social Seating</span></div>
+    <div class="masthead-inner admin-header"><span class="brand">Social Seating</span><a id="profile-link" class="quiet" href="/profile" hidden>我的主页</a></div>
   </header>
   <main>
     <section class="event-heading" aria-labelledby="event-name">
@@ -64,10 +64,13 @@
             <button class="primary" type="submit">登录选座</button>
           </form>
         </section>
-        <section class="side-panel" id="table-detail" aria-labelledby="table-title"></section>
       </aside>
     </div>
   </main>
+  <section id="map-popup" class="map-popup" role="dialog" aria-labelledby="map-popup-title" tabindex="-1" hidden>
+    <div id="map-popup-content"></div>
+    <p id="map-feedback" class="map-feedback" hidden></p>
+  </section>
   <dialog id="confirmation" aria-labelledby="confirm-title">
     <form method="dialog">
       <h2 id="confirm-title"></h2>

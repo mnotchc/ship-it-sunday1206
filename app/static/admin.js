@@ -116,7 +116,8 @@ function showPeople() {
   for (const person of current.participants) {
     const display = person.name || person.public_name || `参会者 ${String(person.id).padStart(3, "0")}`;
     picker.append(new Option(display, person.id));
-    const row = box("li", "", "person");
+    const item = box("li", "", "participant");
+    const row = box("div", "", "person");
     const info = box("div", "", "seat-info");
     const seatParts = person.seat_id?.split("-") ?? [];
     const number = seatParts.pop();
@@ -135,7 +136,19 @@ function showPeople() {
         }
       }, "secondary seat-action"));
     }
-    list.append(row);
+    const details = box("details", "", "participant-profile");
+    const summary = box("summary", "查看完整档案");
+    summary.setAttribute("aria-label", `查看${display}的完整档案`);
+    const enrollment = box("dl", "", "profile-fields enrollment-fields");
+    const account = [
+      ["参会编号", String(person.id).padStart(3, "0")], ["报名姓名", person.name || "未关联"],
+      ["报名邮箱", person.email || "未关联"], ["公开昵称", person.public_name || "未设置"],
+      ["当前座位", seat], ["详细资料", person.visible ? "已向活动内参会者公开" : "仅本人和主办方可查看"],
+    ];
+    for (const [label, value] of account) enrollment.append(box("dt", label), box("dd", value));
+    details.append(summary, enrollment, SeatingProfile.render(person.profile, "暂无填写的详细资料。"));
+    item.append(row, details);
+    list.append(item);
   }
   picker.value = selected;
 }

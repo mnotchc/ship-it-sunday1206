@@ -15,11 +15,12 @@ import sys
 import time
 from urllib.parse import urlsplit
 
+from profiles import normalize_profile, text as profile_text
 from venue import Venue, required_text
 
 
 ROOT = Path(__file__).resolve().parent
-VERSION = "0.0.3"
+VERSION = "0.0.4"
 SESSION_SECONDS = 86400
 STATIC_FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -27,7 +28,11 @@ STATIC_FILES = {
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/admin": ("admin.html", "text/html; charset=utf-8"),
     "/admin.js": ("admin.js", "text/javascript; charset=utf-8"),
+    "/profile": ("profile.html", "text/html; charset=utf-8"),
+    "/profile.js": ("profile.js", "text/javascript; charset=utf-8"),
+    "/profile-fields.js": ("profile-fields.js", "text/javascript; charset=utf-8"),
 }
+PROFILE_PATH = re.compile(r"/profile/([1-9][0-9]{0,17})")
 
 
 class RequestError(Exception):
@@ -66,6 +71,11 @@ class Seating:
                     name TEXT NOT NULL,
                     name_key TEXT NOT NULL,
                     email TEXT NOT NULL UNIQUE
+                );
+                CREATE TABLE IF NOT EXISTS profiles (
+                    participant_id INTEGER PRIMARY KEY REFERENCES participants(id),
+                    details TEXT NOT NULL,
+                    visible INTEGER NOT NULL CHECK (visible IN (0, 1))
                 );
                 CREATE TABLE IF NOT EXISTS reservations (
                     participant_id INTEGER PRIMARY KEY REFERENCES participants(id),
@@ -154,6 +164,62 @@ class Seating:
                          (digest(token), int(time.time()))).fetchone()
         return row["participant_id"] if row else None
 
+    def profile_data(self, row):
+        if row["details"] is not None:
+            return json.loads(row["details"]), bool(row["visible"])
+        profile = self.public_profiles.get((row["id"], row["public_name"]))
+        return profile or {}, bool(profile)
+
+    def profile_page(self, token, participant_id=None):
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN")
+            viewer = self.identity(db, token)
+            if viewer is None:
+                raise RequestError(HTTPStatus.UNAUTHORIZED, "请先登录活动，再查看参会者主页。")
+            target = viewer if participant_id is None else participant_id
+            row = db.execute("""
+                SELECT participants.id, public_name, name, email, details, visible, seat_id
+                FROM participants LEFT JOIN registrations ON participants.id = registrations.participant_id
+                LEFT JOIN profiles ON participants.id = profiles.participant_id
+                LEFT JOIN reservations ON participants.id = reservations.participant_id
+                WHERE participants.id = ?
+            """, (target,)).fetchone()
+            if row is None:
+                raise RequestError(HTTPStatus.NOT_FOUND, "没有找到这位参会者。")
+            profile, visible = self.profile_data(row)
+            owner = viewer == target
+            seat = None
+            if row["seat_id"]:
+                settings = self.settings(db)
+                table_id, number = row["seat_id"].rsplit("-", 1)
+                label = next(table["label"] for table in settings["tables"] if table["id"] == table_id)
+                seat = {"id": row["seat_id"], "label": f"{label} · {number} 号座"}
+            result = {"id": target, "display_name": row["public_name"] or self.participant_name(target),
+                      "owner": owner, "seat": seat, "profile": profile if owner or visible else {}}
+            if owner:
+                result.update(public_name=row["public_name"] or "", registered_name=row["name"], email=row["email"],
+                              visible=visible)
+            return result
+
+    def save_profile(self, token, data):
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            person = self.identity(db, token)
+            if person is None:
+                raise RequestError(HTTPStatus.UNAUTHORIZED, "请先登录活动，再保存个人资料。")
+            if set(data) != {"profile", "public_name", "visible"} or type(data["visible"]) is not bool:
+                raise RequestError(HTTPStatus.BAD_REQUEST, "资料格式不正确，请刷新后重试。")
+            try:
+                nickname = profile_text(data["public_name"], 80)
+                profile = normalize_profile(data["profile"])
+            except ValueError as error:
+                raise RequestError(HTTPStatus.BAD_REQUEST, str(error)) from None
+            db.execute("UPDATE participants SET public_name = ? WHERE id = ?", (nickname or None, person))
+            db.execute("""
+                INSERT INTO profiles VALUES (?, ?, ?)
+                ON CONFLICT (participant_id) DO UPDATE SET details = excluded.details, visible = excluded.visible
+            """, (person, json.dumps(profile, ensure_ascii=False), data["visible"]))
+
     def snapshot(self, token):
         with closing(self.connect()) as db, db:
             db.execute("BEGIN")
@@ -163,15 +229,17 @@ class Seating:
             occupants = {}
             me = None
             for row in db.execute("""
-                SELECT participants.id, public_name, seat_id
+                SELECT participants.id, public_name, seat_id, details, visible
                 FROM participants LEFT JOIN reservations ON participants.id = reservations.participant_id
+                LEFT JOIN profiles ON participants.id = profiles.participant_id
                 ORDER BY participants.id
             """):
                 person = {"id": row["id"], "name": row["public_name"] or self.participant_name(row["id"]),
                           "seat_id": row["seat_id"]}
                 if viewer is not None:
-                    profile = self.public_profiles.get((row["id"], row["public_name"]))
-                    people.append({**person, "profile": profile} if profile else person)
+                    profile, visible = self.profile_data(row)
+                    summary = {key: profile[key] for key in ("bio", "roles") if profile.get(key)} if visible else {}
+                    people.append({**person, "profile": summary} if summary else person)
                 if person["id"] == viewer:
                     me = person
                 if person["seat_id"]:
@@ -267,12 +335,18 @@ class Seating:
             db.execute("BEGIN")
             username = self.require_admin(db, token)
             people = db.execute("""
-                SELECT participants.id, public_name, registrations.name, email, seat_id
+                SELECT participants.id, public_name, registrations.name, email, seat_id, details, visible
                 FROM participants LEFT JOIN registrations ON participants.id = registrations.participant_id
                 LEFT JOIN reservations ON participants.id = reservations.participant_id
+                LEFT JOIN profiles ON participants.id = profiles.participant_id
                 ORDER BY participants.id
             """)
-            return {"username": username, "settings": self.settings(db), "participants": [dict(person) for person in people]}
+            participants = []
+            for row in people:
+                profile, visible = self.profile_data(row)
+                person = {key: row[key] for key in ("id", "public_name", "name", "email", "seat_id")}
+                participants.append({**person, "profile": profile, "visible": visible})
+            return {"username": username, "settings": self.settings(db), "participants": participants}
 
     def update_event(self, token, settings):
         with closing(self.connect()) as db, db:
@@ -362,11 +436,20 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlsplit(self.path).path
+        if PROFILE_PATH.fullmatch(path):
+            path = "/profile"
         if path in STATIC_FILES:
             filename, content_type = STATIC_FILES[path]
             self.reply(HTTPStatus.OK, (ROOT / "static" / filename).read_bytes(), content_type)
         elif path == "/api/state":
             self.reply_json(HTTPStatus.OK, self.server.seating.snapshot(self.token()))
+        elif path == "/api/profile" or PROFILE_PATH.fullmatch(path.removeprefix("/api")):
+            try:
+                match = PROFILE_PATH.fullmatch(path.removeprefix("/api"))
+                target = int(match[1]) if match else None
+                self.reply_json(HTTPStatus.OK, self.server.seating.profile_page(self.token(), target))
+            except RequestError as error:
+                self.reply_json(error.status, {"error": str(error)})
         elif path == "/api/admin/state":
             try:
                 self.reply_json(HTTPStatus.OK, self.server.seating.admin_snapshot(self.token(organizer=True)))
@@ -414,6 +497,10 @@ class Handler(BaseHTTPRequestHandler):
                 ):
                     raise RequestError(HTTPStatus.BAD_REQUEST, "座位信息不完整，请刷新后重试。")
                 seating.change_seat(token, data["seat_id"], data["expected_seat_id"])
+            elif path == "/api/profile":
+                seating.save_profile(token, data)
+                self.reply_json(HTTPStatus.OK, seating.profile_page(token))
+                return
             else:
                 raise RequestError(HTTPStatus.NOT_FOUND, "操作不存在。")
             self.reply_json(HTTPStatus.OK, seating.snapshot(token), cookie)

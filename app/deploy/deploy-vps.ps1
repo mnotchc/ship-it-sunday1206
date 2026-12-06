@@ -32,13 +32,13 @@ try {
 
     & python -B -m unittest discover -s app
     if ($LASTEXITCODE -ne 0) { throw '本地测试失败。' }
-    foreach ($script in @('app/static/app.js', 'app/static/admin.js')) {
-        & node --check $script
+    foreach ($script in (Get-ChildItem -LiteralPath 'app/static' -Filter '*.js' -File)) {
+        & node --check $script.FullName
         if ($LASTEXITCODE -ne 0) { throw "脚本语法检查失败（$script）。" }
     }
 
     $artifact = Join-Path ([IO.Path]::GetTempPath()) "social-seating-$release.tar.gz"
-    & git archive --format=tar.gz "--output=$artifact" $revision -- app/app.py app/venue.py app/event.json app/static
+    & git archive --format=tar.gz "--output=$artifact" $revision -- app/app.py app/profiles.py app/venue.py app/event.json app/static
     if ($LASTEXITCODE -ne 0) { throw '生成发布包失败。' }
 
     Invoke-Remote 'prepare' $release

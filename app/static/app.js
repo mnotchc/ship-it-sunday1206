@@ -2,12 +2,13 @@
 
 const byId = (id) => document.getElementById(id);
 const confirmation = byId("confirmation");
+const popup = byId("map-popup");
 const statusLabels = { free: "空座", occupied: "已预约", mine: "我的座位", blocked: "保留座" };
 const statusIcons = { occupied: "●", mine: "✓", blocked: "×" };
 let state;
-let tableId;
-let seatId;
-let pendingSeat;
+let selection;
+let releaseSeat;
+let linkedSeat = new URLSearchParams(location.search).get("seat");
 let busy = false;
 let refreshId = 0;
 let stale = false;
@@ -26,11 +27,25 @@ function button(className, label, onClick) {
   return element;
 }
 
+function profileLink(person, className = "quiet") {
+  const link = node("a", className, "查看个人主页");
+  link.href = person.id === state.me?.id ? "/profile" : `/profile/${person.id}`;
+  link.setAttribute("aria-label", `查看${person.name}的个人主页`);
+  return link;
+}
+
 function notice(message, isError = false) {
   const element = byId("notice");
   element.textContent = message;
   element.hidden = !message;
   element.classList.toggle("error", isError);
+  if (selection) {
+    const feedback = byId("map-feedback");
+    feedback.textContent = message;
+    feedback.hidden = !message;
+    feedback.classList.toggle("error", isError);
+    positionPopup();
+  }
 }
 
 async function request(path, data) {
@@ -52,9 +67,12 @@ async function request(path, data) {
 function setState(next) {
   if (JSON.stringify(next) === JSON.stringify(state)) return;
   state = next;
-  if (!state.tables.some((table) => table.id === tableId)) tableId = state.tables[0].id;
-  if (!findSeat(seatId)) seatId = null;
   render();
+  if (linkedSeat) {
+    const seat = linkedSeat;
+    linkedSeat = null;
+    locateSeat(seat);
+  }
 }
 
 async function refresh(recovering = false) {
@@ -99,6 +117,7 @@ function showView(people) {
   byId("people-tab").setAttribute("aria-pressed", String(people));
   byId("map-view").hidden = people;
   byId("people-view").hidden = !people;
+  if (people) closePopup();
 }
 
 function findSeat(id) {
@@ -109,19 +128,52 @@ function findSeat(id) {
   return null;
 }
 
-function selectTable(id, selectedSeat = null) {
-  tableId = id;
-  seatId = selectedSeat;
-  for (const table of byId("tables").children) {
-    const active = table.dataset.id === tableId;
-    table.classList.toggle("active", active);
-    table.querySelector(".table-label").setAttribute("aria-pressed", String(active));
-    for (const seat of table.querySelectorAll("button.seat")) {
-      seat.setAttribute("aria-pressed", String(seat.dataset.id === seatId));
-    }
+function popupAnchor() {
+  if (!selection) return null;
+  return selection.seat ? byId(`chair-${selection.seat}`) : byId(`table-${selection.table}`);
+}
+
+function closePopup(restoreFocus = false) {
+  const anchor = popupAnchor();
+  popup.hidden = true;
+  byId("map-feedback").hidden = true;
+  selection = null;
+  anchor?.setAttribute("aria-expanded", "false");
+  anchor?.closest(".table").classList.remove("active");
+  if (restoreFocus) anchor?.focus({ preventScroll: true });
+}
+
+function positionPopup() {
+  const anchor = popupAnchor();
+  if (popup.hidden || !anchor) return;
+  const rect = anchor.getBoundingClientRect();
+  const map = byId("map-view").querySelector(".map-scroll").getBoundingClientRect();
+  if (rect.right <= map.left || rect.left >= map.right || rect.bottom <= 0 || rect.top >= innerHeight) {
+    closePopup();
+    return;
   }
-  renderTableDetails();
-  if (matchMedia("(max-width: 720px)").matches) byId("table-detail").scrollIntoView({ block: "start" });
+  const gap = 8;
+  const left = rect.left + (rect.width - popup.offsetWidth) / 2;
+  const top = rect.bottom + gap + popup.offsetHeight <= innerHeight ? rect.bottom + gap : rect.top - popup.offsetHeight - gap;
+  popup.style.left = `${Math.max(gap, Math.min(left, innerWidth - popup.offsetWidth - gap))}px`;
+  popup.style.top = `${Math.max(gap, Math.min(top, innerHeight - popup.offsetHeight - gap))}px`;
+}
+
+function openPopup(table, seat = null) {
+  const alreadyOpen = selection?.table === table && selection.seat === seat;
+  closePopup();
+  if (alreadyOpen) return;
+  selection = { table, seat };
+  renderMapPopup();
+  if (!popup.hidden) popup.focus({ preventScroll: true });
+}
+
+function locateSeat(id) {
+  const location = findSeat(id);
+  if (!location) return;
+  showView(false);
+  byId(`chair-${id}`).scrollIntoView({ block: "nearest", inline: "center" });
+  openPopup(location.table.id, id);
 }
 
 function renderMap() {
@@ -138,21 +190,24 @@ function renderMap() {
   for (const table of state.tables) {
     const free = table.seats.filter((seat) => seat.status === "free").length;
     freeCount += free;
-    const active = table.id === tableId;
-    const card = node("div", active ? "table active" : "table");
-    card.dataset.id = table.id;
+    const card = node("div", "table");
     card.style.gridColumn = table.column;
     card.style.gridRow = table.row;
-    const tableButton = button("table-label", table.label, () => selectTable(table.id));
-    tableButton.setAttribute("aria-pressed", String(active));
+    const tableButton = button("table-label", table.label, () => openPopup(table.id));
+    tableButton.id = `table-${table.id}`;
+    tableButton.setAttribute("aria-haspopup", "dialog");
+    tableButton.setAttribute("aria-controls", popup.id);
+    tableButton.setAttribute("aria-expanded", "false");
     tableButton.append(node("small", "", `${free} 个空座`));
     const chairs = table.seats.map((seat) => {
-      const chair = button(`seat ${seat.status}`, statusIcons[seat.status] ?? seat.number, () => selectTable(table.id, seat.id));
+      const chair = button(`seat ${seat.status}`, statusIcons[seat.status] ?? seat.number, () => openPopup(table.id, seat.id));
       const label = `${table.label} ${seat.number} 号座，${statusLabels[seat.status]}`;
       chair.title = label;
-      chair.dataset.id = seat.id;
+      chair.id = `chair-${seat.id}`;
       chair.setAttribute("aria-label", label);
-      chair.setAttribute("aria-pressed", String(seat.id === seatId));
+      chair.setAttribute("aria-haspopup", "dialog");
+      chair.setAttribute("aria-controls", popup.id);
+      chair.setAttribute("aria-expanded", "false");
       return chair;
     });
     const top = node("div", "chairs");
@@ -166,64 +221,76 @@ function renderMap() {
   byId("free-count").textContent = `全场 ${freeCount} 个空座`;
 }
 
-function renderTableDetails() {
-  const detail = byId("table-detail");
-  const table = state.tables.find((item) => item.id === tableId);
-  const heading = node("h2", "", table.label);
-  heading.id = "table-title";
-  const free = table.seats.filter((seat) => seat.status === "free").length;
-  const description = [table.features, `${table.seats.length} 个座位 · ${free} 个空座`].filter(Boolean).join(" · ");
-  const rows = node("ul", "seat-list");
-  for (const seat of table.seats) {
-    const row = node("li", seat.id === seatId ? "seat-row active" : "seat-row");
-    const info = node("div", "seat-info");
-    const status = seat.status === "occupied" && seat.occupant ? seat.occupant.name : statusLabels[seat.status];
-    info.append(node("strong", "", `${seat.number} 号座`), node("span", "", status));
-    row.append(info);
-    if (seat.status === "free" && state.me && state.phase !== "closed") {
-      const action = state.me.seat_id ? "换到这里" : "预约";
-      const select = button("secondary seat-action", action, () => confirmSeat(seat.id));
-      select.setAttribute("aria-label", `${action}，${table.label} ${seat.number} 号座`);
-      row.append(select);
-    }
-    const person = state.participants.find((item) => item.id === seat.occupant?.id);
-    if (person?.profile) {
-      row.append(button("quiet seat-action", "查看资料", () => {
-        showView(true);
-        const details = byId(`profile-${person.id}`);
-        details.open = true;
-        details.querySelector("summary").focus();
-      }));
-    }
-    rows.append(row);
-  }
-  detail.replaceChildren(heading, node("p", "muted", description), rows);
+function personSummary(person, label) {
+  const block = node("div", "popup-person");
+  const role = person.profile?.roles?.join(" · ");
+  block.append(node("strong", "", person.id === state.me?.id ? `${person.name}（我）` : person.name));
+  if (label || role) block.append(node("p", "muted", [label, role].filter(Boolean).join(" · ")));
+  if (person.profile?.bio) block.append(node("p", "profile-bio", person.profile.bio));
+  block.append(profileLink(person));
+  return block;
 }
 
-function renderProfile(person) {
-  const profile = person.profile;
-  const details = node("details", "participant-profile");
-  details.id = `profile-${person.id}`;
-  const summary = node("summary", "", "查看完整资料");
-  summary.setAttribute("aria-label", `查看${person.name}的完整资料`);
-  const fields = node("dl", "profile-fields");
-  const values = [
-    ["行业与背景", profile.industry], ["擅长技能", profile.skills.join("、")],
-    ["长期兴趣", profile.interests.join("、")], ["最近在做", profile.current_focus],
-    ["过往经历", profile.experience], ["希望遇见", profile.looking_for],
-    ["想讨论的话题", profile.topics.join("、")], ["愿意分享", profile.can_share],
-    ["今日参与方式", profile.participation], ["交流偏好", profile.exchange],
-    ["座位偏好", profile.seat_preferences],
-  ];
-  for (const [label, value] of values) fields.append(node("dt", "", label), node("dd", "", value));
-  const intents = node("ul", "profile-intents");
-  for (const intent of profile.intents) {
-    const item = node("li");
-    item.append(node("strong", "", intent.title), node("p", "", intent.detail));
-    intents.append(item);
+function occupantOf(seat) {
+  return state.participants.find((person) => person.id === seat.occupant?.id);
+}
+
+function renderMapPopup() {
+  if (!selection) return;
+  const anchor = popupAnchor();
+  if (!anchor) {
+    closePopup();
+    return;
   }
-  details.append(summary, node("h3", "", "本场活动诉求"), intents, fields);
-  return details;
+  const table = state.tables.find((item) => item.id === selection.table);
+  const seat = table.seats.find((item) => item.id === selection.seat);
+  const heading = node("h2", "", seat ? `${table.label} · ${seat.number} 号座` : table.label);
+  heading.id = "map-popup-title";
+  const content = byId("map-popup-content");
+  content.replaceChildren(heading);
+  if (!seat) {
+    const free = table.seats.filter((item) => item.status === "free").length;
+    const description = [table.features, `${table.seats.length} 个座位 · ${free} 个空座`].filter(Boolean).join(" · ");
+    content.append(node("p", "muted", description));
+    const members = table.seats.flatMap((item) => {
+      const person = occupantOf(item);
+      return person ? [personSummary(person, `${item.number} 号座`)] : [];
+    });
+    content.append(...members);
+    if (!members.length) {
+      const occupied = table.seats.some((item) => item.status === "occupied");
+      content.append(node("p", "muted", occupied ? "登录后可查看同桌参会者。" : "这桌还没有人预约。"));
+    }
+  } else {
+    content.append(node("p", "muted", statusLabels[seat.status]));
+    const person = occupantOf(seat);
+    if (person) content.append(personSummary(person));
+    if (seat.status === "free" && state.phase !== "closed") {
+      if (!state.me) {
+        content.append(button("secondary", "登录后预约", () => {
+          closePopup();
+          byId("name").focus();
+        }));
+      } else {
+        const current = state.me.seat_id;
+        if (current) content.append(node("p", "muted", "换座成功后，原座位将自动释放。"));
+        const select = button("primary", current ? "换到这里" : "预约这个座位", async () => {
+          if (busy) return;
+          select.disabled = true;
+          await mutate("/api/seat", { seat_id: seat.id, expected_seat_id: current }, current ? "换座成功。" : "预约成功。");
+          select.disabled = false;
+        });
+        content.append(select);
+      }
+    }
+    if (seat.status === "occupied" && !state.me) {
+      content.append(node("p", "muted", "登录后可查看参会者资料。"));
+    }
+  }
+  popup.hidden = false;
+  anchor.setAttribute("aria-expanded", "true");
+  anchor.closest(".table").classList.add("active");
+  positionPopup();
 }
 
 function renderPeople() {
@@ -237,23 +304,17 @@ function renderPeople() {
     const name = person.id === state.me.id ? `${person.name}（我）` : person.name;
     const heading = node("div", "seat-info");
     heading.append(node("strong", "", name));
-    if (person.profile) heading.append(node("span", "", person.profile.roles.join(" · ")));
+    if (person.profile?.roles?.length) heading.append(node("span", "", person.profile.roles.join(" · ")));
     row.append(heading);
     const location = findSeat(person.seat_id);
     if (location) {
-      row.append(button("secondary", location.label, () => {
-        showView(false);
-        selectTable(location.table.id, location.seat.id);
-      }));
+      row.append(button("secondary", location.label, () => locateSeat(location.seat.id)));
     } else {
       row.append(node("span", "muted", "未选座"));
     }
     item.append(row);
-    if (person.profile) {
-      item.append(node("p", "profile-bio", person.profile.bio), renderProfile(person));
-    } else {
-      item.append(node("p", "profile-bio muted", "暂无公开详细资料"));
-    }
+    if (person.profile?.bio) item.append(node("p", "profile-bio", person.profile.bio));
+    item.append(profileLink(person));
     container.append(item);
   }
 }
@@ -284,6 +345,7 @@ function render() {
   const me = state.me;
   const location = findSeat(me?.seat_id);
   byId("login").hidden = Boolean(me);
+  byId("profile-link").hidden = !me;
   byId("logout").hidden = !me;
   byId("my-name").hidden = !me;
   byId("my-name").textContent = me?.name ?? "";
@@ -292,29 +354,22 @@ function render() {
   byId("release").hidden = !location || state.phase === "closed";
   renderMap();
   renderPeople();
-  renderTableDetails();
+  renderMapPopup();
 }
 
-function confirmSeat(target) {
+function confirmRelease() {
   if (busy || !state.me) return;
-  const current = state.me.seat_id;
-  const destination = findSeat(target);
-  const label = destination?.label;
-  const action = !target ? "取消预约" : current ? "确认换座" : "确认预约";
-  byId("confirm-title").textContent = action;
-  byId("confirm-text").textContent = !target
-    ? `取消 ${findSeat(current).label} 的预约后，该座位将向其他参会者开放。`
-    : current ? `换到 ${label} 后，原座位将自动释放。` : `你将预约 ${label}。`;
-  byId("confirm-button").textContent = action;
+  releaseSeat = state.me.seat_id;
+  byId("confirm-title").textContent = "取消预约";
+  byId("confirm-text").textContent = `取消 ${findSeat(releaseSeat).label} 的预约后，该座位将向其他参会者开放。`;
+  byId("confirm-button").textContent = "取消预约";
   confirmation.returnValue = "";
-  pendingSeat = { seat_id: target, expected_seat_id: current };
   confirmation.showModal();
 }
 
 confirmation.addEventListener("close", () => {
   if (confirmation.returnValue !== "confirm") return;
-  const message = pendingSeat.seat_id ? "座位已更新。" : "预约已取消。";
-  mutate("/api/seat", pendingSeat, message);
+  mutate("/api/seat", { seat_id: null, expected_seat_id: releaseSeat }, "预约已取消。");
 });
 byId("login").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -326,9 +381,19 @@ byId("login").addEventListener("submit", async (event) => {
   submit.disabled = false;
 });
 byId("logout").addEventListener("click", () => mutate("/api/logout", {}, "已退出活动。"));
-byId("release").addEventListener("click", () => confirmSeat(null));
+byId("release").addEventListener("click", confirmRelease);
 byId("map-tab").addEventListener("click", () => showView(false));
 byId("people-tab").addEventListener("click", () => showView(true));
+document.addEventListener("pointerdown", (event) => {
+  if (!popup.hidden && !popup.contains(event.target) && !popupAnchor()?.contains(event.target)) closePopup();
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !popup.hidden) closePopup(true);
+});
+document.addEventListener("scroll", (event) => {
+  if (!popup.contains(event.target)) positionPopup();
+}, true);
+window.addEventListener("resize", positionPopup);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 window.addEventListener("online", () => refresh());
 setInterval(() => { if (!document.hidden) refresh(); }, 15000);

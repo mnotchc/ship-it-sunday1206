@@ -82,13 +82,49 @@ class SeatingTest(unittest.TestCase):
         self.assertNotIn("@example.com", json.dumps(signed_in))
         profiles = {person["name"]: person["profile"] for person in signed_in["participants"] if "profile" in person}
         self.assertEqual(set(profiles), {"小岑", "阿禾", "小林"})
-        for details in profiles.values():
-            self.assertTrue(details["bio"] and details["roles"] and details["seat_preferences"])
-            self.assertTrue(all(intent["detail"] for intent in details["intents"]))
+        for person in signed_in["participants"]:
+            if person["name"] not in profiles:
+                continue
+            self.assertTrue(person["profile"]["bio"] and person["profile"]["roles"])
+            self.assertNotIn("intents", person["profile"])
+            status, page, _ = self.request(f'/api/profile/{person["id"]}', cookie=cookie)
+            self.assertEqual(status, 200)
+            self.assertTrue(page["profile"]["seat_preferences"])
+            self.assertTrue(all(intent["detail"] for intent in page["profile"]["intents"]))
         self.assertNotIn("profile", guest["tables"][0]["seats"][1])
         self.assertEqual(self.request("/api/admin/state", cookie=cookie)[0], 401)
         self.assertEqual(self.request("/api/logout", {}, cookie)[0], 200)
         self.assertEqual(self.change(cookie, "T1-1")[0], 401)
+
+    def test_owner_can_edit_profile_and_control_visibility(self):
+        owner, other = self.logins(2)
+        _, page, _ = self.request("/api/profile", cookie=owner)
+        path = f'/api/profile/{page["id"]}'
+        self.assertTrue(page["owner"])
+        self.assertEqual(self.request(path)[0], 401)
+        self.assertEqual(self.request(path, {}, other)[0], 404)
+
+        data = {"public_name": "森林", "visible": False, "profile": {
+            "bio": "想和大家交流移动端语音体验。", "roles": ["设计师"],
+            "intents": [{"title": "交流", "detail": "想讨论识别错误如何提示。"}],
+        }}
+        self.assertEqual(self.request("/api/profile", {**data, "id": page["id"]}, other)[0], 400)
+        self.assertEqual(self.request("/api/profile", data, owner)[0], 200)
+        _, other_view, _ = self.request(path, cookie=other)
+        self.assertEqual(other_view["profile"], {})
+        self.assertNotIn("email", other_view)
+        self.assertEqual(other_view["display_name"], "森林")
+        _, dashboard, _ = self.request("/api/admin/state", cookie=self.admin_cookie())
+        record = next(person for person in dashboard["participants"] if person["id"] == page["id"])
+        self.assertEqual(record["profile"]["bio"], data["profile"]["bio"])
+        self.assertFalse(record["visible"])
+
+        self.assertEqual(self.request("/api/profile", {**data, "visible": True}, owner)[0], 200)
+        _, public, _ = self.request(path, cookie=other)
+        self.assertEqual(public["profile"]["intents"], data["profile"]["intents"])
+        self.assertNotIn("registered_name", public)
+        self.assertEqual(self.request("/api/profile", data, owner)[0], 200)
+        self.assertEqual(self.request(path, cookie=other)[1]["profile"], {})
 
     def test_simultaneous_move_keeps_losers_seat(self):
         first, second = self.logins(2)
