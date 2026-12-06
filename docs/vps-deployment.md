@@ -16,14 +16,14 @@ Social Seating 在 VPS 上使用独立目录、数据库和本机端口。公网
 
 ## 选座站点
 
-应用目录为 `/opt/social-seating/releases/`，每个版本单独放置。`social-seating` 服务以同名非 root 账号运行，监听 `127.0.0.1:18766`，使用 `/opt/social-seating/data/seating.sqlite`。发布时把 [`app.py`](../app.py)、[`venue.py`](../venue.py)、[`event.json`](../event.json) 和 [`static/`](../static/) 上传到新版本目录，持久数据库继续放在 `data/`。
+应用目录为 `/opt/social-seating/releases/`，每个版本单独放置。`social-seating` 服务以同名非 root 账号运行，监听 `127.0.0.1:18766`，使用 `/opt/social-seating/data/seating.sqlite`。发布时将 [`app/`](../app/) 里的程序、活动配置和静态资源放入新版本的 `app/` 子目录，持久数据库继续放在 `data/`。
 
 在 VPS 上从当前版本目录启动实例，使用系统自带的 Python。
 
 ```bash
 systemd-run --unit=social-seating --uid=social-seating --working-directory="$(pwd)" \
   --property=Restart=on-failure --property=NoNewPrivileges=yes \
-  /usr/bin/python3 -B app.py --db /opt/social-seating/data/seating.sqlite serve --secure-cookie
+  /usr/bin/python3 -B app/app.py --db /opt/social-seating/data/seating.sqlite serve --secure-cookie
 curl -fsS http://127.0.0.1:18766/healthz
 ```
 
@@ -39,7 +39,7 @@ journalctl -u social-seating-tunnel -n 30 --no-pager
 使用 HTTPS 访问时保持 `--secure-cookie`。从当前应用版本目录，在交互式终端运行以下命令创建管理员账号或重置密码。
 
 ```bash
-runuser -u social-seating -- python3 -B app.py --db /opt/social-seating/data/seating.sqlite admin
+runuser -u social-seating -- python3 -B app/app.py --db /opt/social-seating/data/seating.sqlite admin
 ```
 
 然后访问站点的 `/admin`，创建或关联报名记录，参会者即可用自己的报名姓名和邮箱登录。

@@ -446,7 +446,7 @@ def main():
     parser = argparse.ArgumentParser(description="Social Seating 线下活动选座")
     parser.add_argument("--version", action="version", version=VERSION)
     parser.add_argument("--config", type=Path, default=ROOT / "event.json")
-    parser.add_argument("--db", type=Path, default=ROOT / "data" / "seating.sqlite")
+    parser.add_argument("--db", type=Path, default=ROOT.parent / "data" / "seating.sqlite")
     commands = parser.add_subparsers(dest="command", required=True)
     serve = commands.add_parser("serve")
     serve.add_argument("--port", type=int, default=18766)

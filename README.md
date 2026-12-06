@@ -7,8 +7,8 @@ Social Seating 是线下活动的选座工具。参会者可以查看会场和�
 在项目根目录用 Python 3.10 或更新版本运行以下命令，无需安装第三方依赖。
 
 ```sh
-python app.py admin
-python app.py serve
+python app/app.py admin
+python app/app.py serve
 ```
 
 第一条命令会在终端询问管理员账号和密码，输入密码时不会回显。再次输入同一个账号会重置密码并注销该账号的现有后台会话。第二条命令启动应用，默认监听 `127.0.0.1:18766`。
@@ -20,6 +20,6 @@ python app.py serve
 3. 在「报名名单与预约」录入姓名和邮箱。已有参会者可以直接关联原记录，原先的预约会随身份保留。得到授权后可以填写公开昵称；留空时参会者看到的是参会编号。
 4. 参会者打开首页，输入报名姓名和邮箱。「参会者」页可展开活动内公开的资料。点击地图上的桌子后，可以在桌位详情中预约或换座，也可在「我的座位」取消预约。
 
-初始配置见 [event.json](event.json)。后台保存的设置会进入数据库，并立即用于选座。可以通过 `--config` 和 `--db` 使用其他活动配置和独立数据库，这两个选项放在 `admin` 或 `serve` 之前。部署到 VPS 的操作见 [部署与回滚](docs/vps-deployment.md)。
+初始配置见 [event.json](app/event.json)。后台保存的设置会进入数据库，并立即用于选座。可以通过 `--config` 和 `--db` 使用其他活动配置和独立数据库，这两个选项放在 `admin` 或 `serve` 之前。部署到 VPS 的操作见 [部署与回滚](docs/vps-deployment.md)。
 
-运行 `python -B -m unittest` 可以检查登录权限、预约冲突、换座与释放。
+运行 `python -B -m unittest discover -s app` 可以检查登录权限、预约冲突、换座与释放。
