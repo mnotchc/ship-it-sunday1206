@@ -3,6 +3,7 @@
 const byId = (id) => document.getElementById(id);
 const confirmation = byId("confirmation");
 const aiDialog = byId("ai-dialog");
+const aiPreviewPanel = byId("ai-preview-panel");
 const aiPreview = byId("ai-preview");
 const aiFeedback = byId("ai-feedback");
 const aiReload = byId("ai-reload");
@@ -426,7 +427,7 @@ function render() {
   byId("my-seat").hidden = !me;
   byId("my-seat").textContent = location?.label ?? "尚未选座";
   byId("release").hidden = !location || state.phase === "closed";
-  byId("ai-seating").hidden = !me;
+  byId("ai-entry").hidden = !me;
   renderMap();
   renderPeople();
   renderMapPopup();
@@ -539,6 +540,7 @@ async function loadAiPrompt() {
   } catch (error) {
     originalPrompt = "";
     aiPreview.value = "";
+    aiPreviewPanel.open = true;
     aiFeedback.textContent = error.fromServer ? error.message : "加载失败，请重新生成预览。";
   } finally {
     aiReload.disabled = false;
@@ -547,6 +549,7 @@ async function loadAiPrompt() {
 
 byId("ai-seating").addEventListener("click", () => {
   aiPreview.value = "";
+  aiPreviewPanel.open = false;
   aiDialog.showModal();
   loadAiPrompt();
 });
@@ -578,14 +581,16 @@ aiCopy.addEventListener("click", async () => {
     } else {
       await navigator.clipboard.writeText(await ready);
     }
-    aiFeedback.textContent = "已复制。打开你常用的 AI，粘贴后发送。";
+    aiFeedback.textContent = "已复制。现在打开你常用的 AI，粘贴并发送。";
   } catch {
     try {
       await ready;
+      aiPreviewPanel.open = true;
       aiPreview.focus();
       aiPreview.select();
       aiFeedback.textContent = "自动复制失败，已选中文本。请用键盘快捷键或长按手动复制。";
     } catch (error) {
+      aiPreviewPanel.open = true;
       aiFeedback.textContent = error.fromServer || error.message.startsWith("选座数据已更新")
         ? error.message : "暂时无法获取最新座位，请重试。";
     }

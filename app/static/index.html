@@ -70,7 +70,10 @@
           <p id="my-name" class="muted" hidden></p>
           <p id="my-seat" class="my-seat" hidden></p>
           <button type="button" id="release" class="secondary" hidden>取消预约</button>
-          <button type="button" id="ai-seating" class="secondary" hidden>让我的 AI 帮我选座</button>
+          <div id="ai-entry" hidden>
+            <button type="button" id="ai-seating" class="secondary" aria-describedby="ai-entry-hint">让我的 AI 帮我选座</button>
+            <p id="ai-entry-hint" class="muted">拿不准坐哪儿？把准备好的资料发给你常用的 AI，请它推荐一个空座。</p>
+          </div>
           <div id="preferred-status" class="seat-interactions" hidden></div>
           <section id="swap-inbox" class="seat-interactions" aria-label="换座请求" hidden></section>
           <button type="button" id="resume-demo" class="primary" hidden>继续上次体验</button>
@@ -115,15 +118,23 @@
   <dialog id="ai-dialog" aria-labelledby="ai-title">
     <form method="dialog">
       <h2 id="ai-title">让我的 AI 帮我选座</h2>
-      <p>预览包含你已保存的资料、其他参会者允许 AI 使用的公开资料及座位状态。你可以删掉不想分享的内容，再复制给信任的 AI。拿到建议后，回网站确认空位并预约。</p>
-      <label for="ai-preview">选座 Prompt 预览</label>
-      <textarea id="ai-preview" rows="12" spellcheck="false" disabled></textarea>
-      <p id="ai-feedback" role="status"></p>
+      <ol class="ai-guide">
+        <li>点「复制选座资料」。</li>
+        <li>打开豆包、DeepSeek 或你常用的 AI，粘贴并发送。</li>
+        <li>拿到推荐的桌号和座号后，回到地图确认空位并预约。</li>
+      </ol>
       <div class="dialog-actions">
         <button type="submit" class="quiet">关闭</button>
-        <button type="button" class="secondary" id="ai-reload">重新生成预览</button>
-        <button type="button" class="primary" id="ai-copy" disabled>复制完整 Prompt</button>
+        <button type="button" class="primary" id="ai-copy" disabled>复制选座资料</button>
       </div>
+      <p id="ai-feedback" role="status"></p>
+      <details id="ai-preview-panel">
+        <summary>查看或编辑要发送的资料</summary>
+        <p class="muted">包括你已保存的资料、其他参会者授权给 AI 的公开资料和座位状态。你可以删掉不想分享的内容。</p>
+        <label for="ai-preview">选座资料预览</label>
+        <textarea id="ai-preview" rows="8" spellcheck="false" disabled></textarea>
+        <button type="button" class="secondary" id="ai-reload">重新生成预览</button>
+      </details>
     </form>
   </dialog>
 </body>
