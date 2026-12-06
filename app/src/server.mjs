@@ -148,7 +148,7 @@ async function authPage(request, response, context, url, fields, post) {
     });
     if (result.blocked) return show('', result.blocked.status, { blocked: result.blocked.message });
     if (result.wrongInvite) return show('活动邀请码不正确。', 422);
-    if (!result.user) return show('', 409, { usernameError: '用户名已被使用，请换一个。' });
+    if (!result.user) return show('', 409, { usernameError: '用户名已被使用，可以在姓名牌名字后加上团队名或方向。' });
     createSession(store, response, result.user.id, Boolean(publicOrigin));
     return redirect(response, '/square');
   }
@@ -314,7 +314,7 @@ async function route(request, response, context) {
   const personMatch = /^\/people\/(\d+)$/.exec(path);
   if (!post && (path === '/people' || personMatch)) {
     const live = locationsOpen(event);
-    const memberQuery = 'SELECT id, username, kind, badge, location, desk, availability, ' +
+    const memberQuery = 'SELECT id, username, kind, location, desk, availability, ' +
       "location_visible, location_updated_at FROM users WHERE unlocked_at IS NOT NULL AND suspended = 0 AND kind = 'participant'";
     if (personMatch) {
       const id = Number(personMatch[1]);
@@ -330,11 +330,13 @@ async function route(request, response, context) {
     const search = (url.searchParams.get('q') || '').trim().slice(0, 120);
     const key = search.normalize('NFKC').toLowerCase();
     const desks = new Map(event.map.rows.flat().filter(Boolean).map(({ id, label }) => [id, label]));
+    const requestedDesk = url.searchParams.get('desk');
+    const desk = live && desks.has(requestedDesk) ? requestedDesk : '';
     const people = members.filter((member) => {
-      const details = live && member.location_visible ? [member.badge, member.location, desks.get(member.desk) || ''] : [];
+      const details = live && member.location_visible ? [member.location, desks.get(member.desk) || ''] : [];
       return [member.username, ...details].some((value) => value.normalize('NFKC').toLowerCase().includes(key));
     });
-    return send(response, 200, views.people(context, { event, locationOpen: live, people, search }));
+    return send(response, 200, views.people(context, { event, locationOpen: live, people, search, desk }));
   }
   if (path === '/me' || (post && path === '/me/clear')) {
     if (!post) return send(response, 200, profilePage(context, event));
@@ -342,18 +344,17 @@ async function route(request, response, context) {
       store.run("UPDATE users SET badge = '', location = '', desk = '', availability = '', location_visible = 0, " +
         'location_updated_at = NULL WHERE id = ?', user.id);
     } else {
-      const badge = (fields.badge || '').trim();
       const location = (fields.location || '').trim();
       const availability = fields.availability || '';
       const desk = fields.desk || '';
       const location_visible = locationsOpen(event) && fields.location_visible === 'on' ? 1 : 0;
-      if (badge.length > 40 || location.length > 120 || !['', 'open', 'busy'].includes(availability) ||
+      if (location.length > 120 || !['', 'open', 'busy'].includes(availability) ||
           (desk && !event.map.rows.flat().some((item) => item?.id === desk))) {
-        return send(response, 422, profilePage(context, event, { badge, location, availability, desk, location_visible },
-          '位置、编号或状态无效，请检查后重试。'));
+        return send(response, 422, profilePage(context, event, { location, availability, desk, location_visible },
+          '位置、桌位或状态无效，请检查后重试。'));
       }
-      store.run('UPDATE users SET badge = ?, location = ?, desk = ?, availability = ?, location_visible = ?, ' +
-        'location_updated_at = ? WHERE id = ?', badge, location, desk, availability, location_visible, Date.now(), user.id);
+      store.run('UPDATE users SET location = ?, desk = ?, availability = ?, location_visible = ?, ' +
+        'location_updated_at = ? WHERE id = ?', location, desk, availability, location_visible, Date.now(), user.id);
     }
     return redirect(response, '/me#location');
   }

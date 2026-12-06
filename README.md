@@ -1,8 +1,10 @@
 # 相遇
 
-「相遇」是 Ship it Sunday #016 的现场交流工具。参赛者可以分享经历、需求或产品进展，查看围绕原帖生成的洞察，再按作者自愿公开的编号和位置当面交流。了解当前实现见 [系统设计](docs/system-design.md)，了解后续规划见 [PRD](hackathon_social_prd.md)。
+「相遇」是 Ship it Sunday #016 的现场交流工具。参赛者可以分享经历、需求或产品进展，查看围绕原帖生成的洞察，再按姓名牌名字和作者自愿公开的位置当面交流。了解当前实现见 [系统设计](docs/system-design.md)，了解后续规划见 [PRD](hackathon_social_prd.md)。
 
 可以在广场点「写一条分享」，选择写作提示来讨论想法、招募体验者或介绍作品。体验链接可直接放在帖子正文里。
+
+注册时使用姓名牌上的名字。在「我的」里点选当前桌位，按需补充位置说明，再选择是否公开。想找人时可从原帖点「找 TA」，也可以按姓名牌名字搜索或点地图上有人的桌位。
 
 ## 本地试用
 
@@ -40,13 +42,11 @@ npm --prefix app start
 
 ### 更新会场地图和活动阶段
 
-复制或参考 `app/config/event.example.json`。在 `map.rows` 中按行排列桌位，每格写 `{"id":"A1","label":"A 区 1 桌"}`，过道用 `null`。桌位布局微调时，沿用已有桌位的 ID。还可以设置活动阶段 `phase`、位置展示开关 `locationEnabled` 和带时区的截止时间 `locationEndsAt`。
+应用默认使用 [会场桌位配置](app/config/event.example.json) 中的地图，按圆桌、斜桌和过道判断方向。修改布局时，在 `map.rows` 中按行排列桌位，过道用 `null`，沿用已有桌位的 ID。`map.note` 可描述方向，桌位的 `shape` 可标记圆桌 `round` 或斜桌 `slanted`。还可以设置活动阶段 `phase`、位置展示开关 `locationEnabled` 和带时区的截止时间 `locationEndsAt`。
 
 ```powershell
 npm --prefix app run manage -- config config/event.example.json
 ```
-
-示例文件中的桌位为空。暂无现场平面图时，仍可填写文字位置。
 
 登录首页和广场提示会随赛程切换。日程调整时，可以在同一配置文件中添加 `guidanceTimes`，按时间顺序设置 `morning`（上午开始）、`build`（开发开始）、`tryout`（开发中期）、`beforeDemo`（Demo 前）、`demo`（Demo 开始）。时间使用带时区的 ISO 格式，省略的字段沿用[默认赛程](app/src/storage.mjs)。
 
@@ -77,7 +77,7 @@ npm --prefix app run manage -- --local admin-set "管理员用户名"
 | `refresh-insights` | 排队生成洞察，由运行中的应用在下一次后台检查时执行。 |
 | `backup data/backups/encounter.sqlite` | 在线备份数据库。每次使用新的目标文件名。 |
 | `export` | 向标准输出导出统计与当前可见的投稿和评论，保留原文，排除位置、会话和密码哈希。 |
-| `close-locations` | 关闭位置展示，清除已填编号、位置和状态。 |
+| `close-locations` | 关闭位置展示，清除已填的位置和交流状态。 |
 | `purge --confirm` | 停止公开服务后，清理注册账号、会话、现场投稿、评论和缓存洞察。调研种子保留，备份与导出文件按告知的期限另行清理。 |
 
 需要恢复时先停止所有使用该库的应用进程，将备份放到新的数据库路径，修改 `DATABASE_PATH` 后启动并验证登录、帖子和评论，再接回流量。

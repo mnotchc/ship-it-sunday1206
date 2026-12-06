@@ -107,7 +107,8 @@ test('注册、解锁、帖子评论和找人权限', { timeout: 15_000 }, async
   const welcome = (await visitor('/?invite=旧链接邀请码')).body;
   assert.match(welcome, /活动邀请码/);
   assert.match(welcome, /别等到 Demo 才让大家认识你的作品/);
-  assert.match(welcome, /placeholder="1–24 个字符，用户名不可重复"/);
+  assert.match(welcome, /placeholder="姓名牌上的名字"/);
+  assert.match(welcome, /请和姓名牌上的名字保持一致/);
   assert.match(welcome, /placeholder="6–128 个字符"/);
   assert.doesNotMatch(welcome, /旧链接邀请码|shipit001/);
   assert.equal((await visitor('/register', { username: '未注册', password, invite: '错误', consent: 'on' })).status, 422);
@@ -191,17 +192,25 @@ test('注册、解锁、帖子评论和找人权限', { timeout: 15_000 }, async
 
   const author = (await second(path)).body.match(/href="(\/people\/\d+)">找 TA/)[1];
   assert.match((await second(author)).body, /尚未分享位置/);
-  assert.equal((await first('/me', { location: '入口右侧', badge: '42',
+  const locationForm = (await first('/me')).body;
+  assert.match(locationForm, /左端圆桌/);
+  assert.match(locationForm, /右端斜桌/);
+  assert.doesNotMatch(locationForm, /自填编号/);
+  assert.equal((await first('/me', { location: '入口右侧', desk: 'round',
     availability: 'busy', location_visible: 'on' })).status, 303);
-  assert.equal((await second('/me', { location: 'B 区 2 桌', availability: 'open', location_visible: 'on' })).status, 303);
-  assert.match((await first('/people')).body, /B 区 2 桌/);
+  assert.equal((await second('/me', { desk: 'right-middle-aisle', availability: 'open', location_visible: 'on' })).status, 303);
+  assert.match((await first('/people')).body, /desk=right-middle-aisle#members/);
   const position = (await second(author)).body;
   assert.match(position, /入口右侧/);
   assert.match(position, /暂时忙碌/);
-  assert.match((await second('/people?q=42')).body, />甲<\/a>/);
-  assert.equal((await first('/me', { location: '入口右侧', badge: '42', availability: 'open' })).status, 303);
+  assert.match(position, /class="map-cell map-round occupied">左端圆桌/);
+  assert.match((await second('/people?q=' + encodeURIComponent('左端圆桌'))).body, />甲<\/a>/);
+  const table = (await second('/people?desk=round')).body;
+  assert.match(table, />甲<\/a>/);
+  assert.doesNotMatch(table, />探路乙<\/a>/);
+  assert.equal((await first('/me', { location: '入口右侧', desk: 'round', availability: 'open' })).status, 303);
   assert.doesNotMatch((await second(author)).body, /入口右侧/);
-  assert.doesNotMatch((await second('/people?q=42')).body, />甲<\/a>/);
+  assert.doesNotMatch((await second('/people?desk=round')).body, />甲<\/a>/);
 
   assert.equal((await first(path + '/delete', {})).status, 303);
   assert.equal((await second(path)).status, 404);

@@ -1,6 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import eventDefaults from '../config/event.example.json' with { type: 'json' };
 import { seeds, seedOrder } from './seeds.mjs';
 
 export function databasePath(local, env = process.env) {
@@ -194,7 +195,7 @@ export function eventSettings(store) {
     phase: '活动交流',
     locationEnabled: true,
     locationEndsAt: '',
-    map: { name: '会场桌位', rows: [] },
+    map: eventDefaults.map,
     ...JSON.parse(store.get('SELECT config FROM event_settings WHERE id = 1').config),
   };
 }

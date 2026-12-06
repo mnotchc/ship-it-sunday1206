@@ -20,11 +20,13 @@ function eventGuide(stage, extra = '') {
   return stageTips[stage] ? '<aside class="notice event-guide"><p>' + stageTips[stage] + '</p>' + extra + '</aside>' : '';
 }
 
-export function usernameField(username, { error, login = false } = {}) {
+export function usernameField(username, { error, login = false, nameTag = false } = {}) {
+  const placeholder = login ? '输入注册时的用户名' : nameTag ? '姓名牌上的名字' : '1–24 个字符，用户名不可重复';
   return '<label>用户名<input name="username" required maxlength="48" autocomplete="username" ' +
-    'placeholder="' + (login ? '输入注册时的用户名' : '1–24 个字符，用户名不可重复') + '" value="' +
+    'placeholder="' + placeholder + '" value="' +
     escape(username) + '"' + (error ? ' aria-invalid="true" aria-describedby="username-error">' +
-      '<small class="field-error" id="username-error" role="alert">' + escape(error) + '</small>' : '>') + '</label>';
+      '<small class="field-error" id="username-error" role="alert">' + escape(error) + '</small>' : '>') +
+    (nameTag ? '<small>请和姓名牌上的名字保持一致，方便大家当面找到你。</small>' : '') + '</label>';
 }
 
 function richText(value) {
@@ -111,7 +113,7 @@ export function welcome(context, { register, invite, next, posts, error, blocked
     '<input type="hidden" name="next" value="' + escape(next) + '">' +
     (register ? '<label>活动邀请码<input name="invite" required maxlength="64" value="' + escape(invite) +
       '" autocomplete="off"></label>' : '') +
-    usernameField(username, { error: usernameError, login: !register }) +
+    usernameField(username, { error: usernameError, login: !register, nameTag: register }) +
     '<label>密码<input name="password" type="password" required maxlength="128" placeholder="6–128 个字符" ' +
     (register ? 'minlength="6" autocomplete="new-password">'
       : 'autocomplete="current-password">') + '</label>' +
@@ -318,19 +320,26 @@ export function insights(context, state) {
     '<section id="insight-content" data-refresh="/insights/content">' + insightContent(state) + '</section>', '/insights');
 }
 
-function deskMap(map, selected, editable, markers = new Map()) {
-  if (!map.rows.length) return '<p class="muted">会场地图尚未配置，可以使用区域、桌号或文字说明。</p>';
+function deskMap(map, selected, editable, markers = new Map(), search = '') {
+  if (!map.rows.length) return '<p class="muted">会场地图尚未配置，可以填写文字位置说明。</p>';
   const tiles = map.rows.map((row) => '<div class="map-row">' + row.map((desk) => {
     if (!desk) return '<span class="aisle" aria-hidden="true"></span>';
     const label = escape(desk.label);
-    const count = markers.get(desk.id) || 0;
-    if (editable) return '<label class="map-choice"><input type="radio" name="desk" value="' +
+    const shape = desk.shape === 'round' ? ' map-round' : desk.shape === 'slanted' ? ' map-slanted' : '';
+    if (editable) return '<label class="map-choice' + shape + '"><input type="radio" name="desk" value="' +
       escape(desk.id) + '"' + (selected === desk.id ? ' checked' : '') + '><span>' + label + '</span></label>';
-    return '<div class="map-cell' + (selected === desk.id || count ? ' occupied' : '') + '">' +
-      label + (count ? '<span class="map-count">' + count + ' 人</span>' :
-        selected === desk.id ? '<span class="map-count">对方所在桌位</span>' : '') + '</div>';
+    const count = markers.get(desk.id) || 0;
+    const active = selected === desk.id;
+    const classes = 'map-cell' + shape + (active ? ' occupied' : '');
+    if (count) {
+      const query = escape(new URLSearchParams({ q: search, desk: desk.id }).toString());
+      return '<a class="' + classes + '" href="/people?' + query + '#members">' +
+        label + '<span class="map-count">' + count + ' 人</span></a>';
+    }
+    return '<div class="' + classes + '">' + label + '</div>';
   }).join('') + '</div>').join('');
-  return '<div class="map"><p class="map-name">' + escape(map.name) + '</p>' + tiles + '</div>';
+  return '<div class="map"><p class="map-name">' + escape(map.name) + '</p>' +
+    (map.note ? '<p class="map-note">' + escape(map.note) + '</p>' : '') + tiles + '</div>';
 }
 
 function personDetails(person, locationOpen, desks) {
@@ -340,18 +349,17 @@ function personDetails(person, locationOpen, desks) {
   return '<p class="availability ' + escape(person.availability) + '">' +
     statusLabels[person.availability] + '</p>' +
     (!desk && !person.location ? '<p class="muted">对方尚未分享位置。</p>' : '') +
-    (person.badge ? '<p>自填编号 ' + escape(person.badge) + '</p>' : '') +
-    (desk ? '<p>' + escape(desk) + '</p>' : '') +
+    (desk ? '<p><strong>' + escape(desk) + '</strong></p>' : '') +
     (person.location ? '<p>' + escape(person.location) + '</p>' : '') +
     (person.location_updated_at ? '<p class="muted">本人更新于 ' + time(person.location_updated_at) + '</p>' : '');
 }
 
-export function people(context, { event, locationOpen, people, search, person, authorPosts }) {
+export function people(context, { event, locationOpen, people, search, person, authorPosts, desk }) {
   const desks = event.map.rows.flat().filter(Boolean);
   if (person) {
     const canSeeDesk = locationOpen && person.location_visible && desks.some(({ id }) => id === person.desk);
     return page(context, '找 ' + person.username, '<a class="back" href="/people">← 找人</a>' +
-      heading('找 ' + escape(person.username) + siteAuthorBadge(context, person.id, false), '会场成员') +
+      heading('找 ' + escape(person.username) + siteAuthorBadge(context, person.id, false), '到桌边后，可以用姓名牌确认。') +
       '<section class="panel person">' + personDetails(person, locationOpen, desks) +
       (locationOpen && person.location_visible && person.availability === 'busy' ?
         '<p class="notice">对方现在可能在忙，晚一点再去找 TA 吧。</p>' : '') +
@@ -364,18 +372,21 @@ export function people(context, { event, locationOpen, people, search, person, a
   if (locationOpen) for (const member of people) {
     if (member.location_visible && member.desk) markers.set(member.desk, (markers.get(member.desk) || 0) + 1);
   }
-  return page(context, '找人', heading('会场找人', '位置由成员自行填写。过去打招呼前，可以先看看对方是否方便。',
+  const members = desk ? people.filter((member) => member.location_visible && member.desk === desk) : people;
+  const deskLabel = desks.find(({ id }) => id === desk)?.label;
+  return page(context, '找人', heading('会场找人', '按姓名牌上的名字找人，也可以点地图上有人的桌位。',
     '<a class="button secondary" href="/me#location">设置我的位置</a>') +
     '<form class="search" role="search"><input name="q" aria-label="搜索会场成员" maxlength="120" ' +
-    'placeholder="输入用户名、自填编号或区域" value="' + escape(search) + '">' +
+    'placeholder="输入姓名牌上的名字或桌位" value="' + escape(search) + '">' +
     '<button class="secondary">搜索</button></form>' +
-    (locationOpen ? '<section class="panel person">' + deskMap(event.map, '', false, markers) + '</section>' :
+    (locationOpen ? '<section class="panel person">' + deskMap(event.map, desk, false, markers, search) + '</section>' :
       '<p class="notice">活动位置展示已关闭。</p>') +
-    '<ul class="people-list">' + (people.length ? people.map((member) => '<li class="panel person"><h2><a href="/people/' +
+    '<section id="members">' + (deskLabel ? heading(escape(deskLabel), '', '<a href="/people#members">查看所有成员</a>') : '') +
+    '<ul class="people-list">' + (members.length ? members.map((member) => '<li class="panel person"><h2><a href="/people/' +
       member.id + '">' + escape(member.username) + '</a>' + siteAuthorBadge(context, member.id) +
       '</h2>' +
       personDetails(member, locationOpen, desks) + '</li>').join('') : '<li class="panel empty">没有找到会场成员。</li>') +
-    '</ul>', '/people');
+    '</ul></section>', '/people');
 }
 
 export function me(context, { event, locationOpen, posts, comments, error, fields }) {
@@ -384,23 +395,22 @@ export function me(context, { event, locationOpen, posts, comments, error, field
   return page(context, '我的', heading(escape(context.user.username) + siteAuthorBadge(context, context.user.id),
     '已解锁广场与 AI 洞察') +
     '<section class="panel profile" id="location"><h2>会场位置</h2>' +
-    '<p class="muted">位置和编号都可选填。开启公开后，已解锁的会场成员可以查看。</p>' +
+    '<p class="muted">在地图上点你所在的桌，也可以只填写文字位置。开启公开后，其他已解锁成员可以查看。</p>' +
     (!locationOpen ? '<p class="notice">活动位置展示已关闭。</p>' : '') +
     '<form method="post" action="/me">' + notice(error) +
-    '<div class="profile-fields"><label>自填编号<input name="badge" maxlength="40" value="' + escape(user.badge) +
-    '"></label><label>交流状态<select name="availability">' +
-    Object.entries(statusLabels).map(([value, label]) => '<option value="' + value + '"' +
-      (user.availability === value ? ' selected' : '') + '>' + label + '</option>').join('') + '</select></label></div>' +
-    '<label>区域或桌号<input name="location" maxlength="120" value="' + escape(user.location) +
-    '" placeholder="例如入口旁第三排"></label>' +
     (event.map.rows.length ? '<fieldset><legend>标记桌位</legend>' + deskMap(event.map, desk, true) +
       '<label class="check"><input type="radio" name="desk" value=""' + (!desk ? ' checked' : '') +
       '> 未选择</label></fieldset>' : '') +
+    '<label>位置补充说明<input name="location" maxlength="120" value="' + escape(user.location) +
+    '" placeholder="例如：靠过道的一侧"></label>' +
+    '<label>交流状态<select name="availability">' +
+    Object.entries(statusLabels).map(([value, label]) => '<option value="' + value + '"' +
+      (user.availability === value ? ' selected' : '') + '>' + label + '</option>').join('') + '</select></label>' +
     '<label class="check"><input type="checkbox" name="location_visible"' +
     (user.location_visible && locationOpen ? ' checked' : '') + (locationOpen ? '' : ' disabled') +
-    '><span>向活动成员公开位置、编号和交流状态</span></label>' +
+    '><span>向活动成员公开位置和交流状态</span></label>' +
     '<div class="form-footer"><button>保存设置</button>' +
-    '<button class="subtle danger" type="submit" formaction="/me/clear" data-confirm-button="确定清除位置和编号吗？">清除位置资料</button></div>' +
+    '<button class="subtle danger" type="submit" formaction="/me/clear" data-confirm-button="确定清除位置资料吗？">清除位置资料</button></div>' +
     '</form></section><section class="panel profile"><h2>我的帖子</h2>' +
     (posts.length ? '<ul class="plain-list">' + posts.map((post) => '<li>' +
       (post.hidden ? '<span>' + postTitle(post) + ' <small>已隐藏</small></span>' +

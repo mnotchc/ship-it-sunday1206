@@ -3,7 +3,36 @@
   "locationEnabled": true,
   "locationEndsAt": "2026-12-06T21:30:00+08:00",
   "map": {
-    "name": "会场桌位",
-    "rows": []
+    "name": "会场桌位示意图",
+    "note": "圆桌在左，斜桌在右。靠过道指中间的宽过道。",
+    "rows": [
+      [
+        null,
+        {"id": "left-top-outer", "label": "左上外侧"},
+        {"id": "left-top-aisle", "label": "左上靠过道"},
+        null,
+        {"id": "right-top-aisle", "label": "右上靠过道"},
+        {"id": "right-top-outer", "label": "右上外侧"},
+        null
+      ],
+      [
+        {"id": "round", "label": "左端圆桌", "shape": "round"},
+        null,
+        null,
+        null,
+        {"id": "right-middle-aisle", "label": "右中靠过道"},
+        {"id": "right-middle-outer", "label": "右中外侧"},
+        {"id": "angled", "label": "右端斜桌", "shape": "slanted"}
+      ],
+      [
+        null,
+        {"id": "left-bottom-outer", "label": "左下外侧"},
+        {"id": "left-bottom-aisle", "label": "左下靠过道"},
+        null,
+        {"id": "right-bottom-aisle", "label": "右下靠过道"},
+        {"id": "right-bottom-outer", "label": "右下外侧"},
+        null
+      ]
+    ]
   }
 }
