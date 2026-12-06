@@ -25,7 +25,7 @@ from venue import Venue, required_text, upgrade_grid
 
 
 ROOT = Path(__file__).resolve().parent
-VERSION = "0.0.19"
+VERSION = "0.0.20"
 SESSION_SECONDS = 86400
 DEMO_RECOVERY_SECONDS = 30 * SESSION_SECONDS
 PNG_LIMIT = 5 * 1024 * 1024

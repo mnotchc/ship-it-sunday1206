@@ -409,10 +409,12 @@ function render() {
   byId("event-name").textContent = event.name;
   byId("event-description").textContent = event.description;
   byId("event-phase").textContent = phases[state.phase];
+  byId("event-phase").dataset.phase = state.phase;
   byId("event-rules").textContent = event.rules;
   byId("event-rules").hidden = !event.rules;
   byId("workspace").hidden = false;
   const me = state.me;
+  byId("my-heading").textContent = me ? "我的座位" : "进入会场";
   const location = findSeat(me?.seat_id);
   renderLogin();
   byId("people-tab").hidden = !me;
