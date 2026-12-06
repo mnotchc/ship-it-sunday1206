@@ -385,6 +385,7 @@ function render() {
   renderLogin();
   byId("people-tab").hidden = !me;
   byId("free-count").hidden = !me;
+  byId("map-login-hint").hidden = Boolean(me);
   byId("seat-legend").hidden = !me;
   if (!me) showView(false);
   byId("profile-link").hidden = !me;
