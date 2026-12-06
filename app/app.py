@@ -1,4 +1,6 @@
 import argparse
+import base64
+import binascii
 from contextlib import closing
 from datetime import datetime, timezone
 from getpass import getpass
@@ -11,17 +13,19 @@ from pathlib import Path
 import re
 import secrets
 import sqlite3
+import struct
 import sys
 import time
 from urllib.parse import urlsplit
 
 from profiles import normalize_profile, text as profile_text
-from venue import Venue, required_text
+from venue import Venue, required_text, upgrade_grid
 
 
 ROOT = Path(__file__).resolve().parent
-VERSION = "0.0.4"
+VERSION = "0.0.5"
 SESSION_SECONDS = 86400
+PNG_LIMIT = 5 * 1024 * 1024
 STATIC_FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
@@ -31,6 +35,9 @@ STATIC_FILES = {
     "/profile": ("profile.html", "text/html; charset=utf-8"),
     "/profile.js": ("profile.js", "text/javascript; charset=utf-8"),
     "/profile-fields.js": ("profile-fields.js", "text/javascript; charset=utf-8"),
+    "/venue-map.js": ("venue-map.js", "text/javascript; charset=utf-8"),
+    "/venue-editor.js": ("venue-editor.js", "text/javascript; charset=utf-8"),
+    "/venue-default.png": ("venue-default.png", "image/png"),
 }
 PROFILE_PATH = re.compile(r"/profile/([1-9][0-9]{0,17})")
 
@@ -49,6 +56,20 @@ def password_hash(password, salt):
     return scrypt(password.encode("utf-8"), salt=salt, n=16384, r=8, p=1)
 
 
+def decode_map_png(encoded):
+    try:
+        content = base64.b64decode(encoded, validate=True)
+    except (binascii.Error, ValueError, TypeError):
+        raise ValueError("请选择有效的 PNG 底图。") from None
+    if (not 45 <= len(content) <= PNG_LIMIT or not content.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR")
+            or not content.endswith(b"\x00\x00\x00\x00IEND\xaeB`\x82")):
+        raise ValueError("底图须为 5 MB 以内的 PNG 图片。")
+    width, height = struct.unpack_from(">II", content, 16)
+    if not 1 <= width <= 6000 or not 1 <= height <= 6000:
+        raise ValueError("底图宽高均须在 6000 像素以内。")
+    return content
+
+
 class Seating:
     def __init__(self, config, database):
         self.database = database
@@ -61,6 +82,15 @@ class Seating:
                 CREATE TABLE IF NOT EXISTS venue_settings (
                     id INTEGER PRIMARY KEY CHECK (id = 1),
                     settings TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS venue_map_settings (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    settings TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS venue_image (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    revision TEXT NOT NULL,
+                    png BLOB NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS participants (
                     id INTEGER PRIMARY KEY,
@@ -109,13 +139,17 @@ class Seating:
             elif stored_event["id"] != config["id"]:
                 raise ValueError("该数据库属于其他活动，请使用一个独立数据库。")
             if self.settings(db) is None:
-                layout = Venue(config)
+                # Keep the grid settings readable by the previous release during a rollback.
+                legacy = db.execute("SELECT settings FROM venue_settings WHERE id = 1").fetchone()
+                if legacy:
+                    layout = Venue(upgrade_grid(json.loads(legacy["settings"]), config))
+                else:
+                    layout = Venue(config)
+                    renamed = ((person["name"], person["name"] + "（示例）") for person in config.get("participants", []))
+                    db.executemany("UPDATE participants SET public_name = ? WHERE public_name = ?", renamed)
+                    db.execute("DELETE FROM sessions")
                 layout.check_reservations(db)
-                renamed = ((person["name"], person["name"] + "（示例）") for person in config.get("participants", []))
-                db.executemany("UPDATE participants SET public_name = ? WHERE public_name = ?", renamed)
-                db.execute("DELETE FROM sessions")
-                settings = {**layout.event, "tables": config["tables"], "blocked_seats": config["blocked_seats"]}
-                db.execute("INSERT INTO venue_settings VALUES (1, ?)", (json.dumps(settings),))
+                db.execute("INSERT INTO venue_map_settings VALUES (1, ?)", (json.dumps(layout.settings()),))
 
     def connect(self):
         db = sqlite3.connect(self.database)
@@ -125,8 +159,18 @@ class Seating:
 
     @staticmethod
     def settings(db):
-        row = db.execute("SELECT settings FROM venue_settings WHERE id = 1").fetchone()
+        row = db.execute("SELECT settings FROM venue_map_settings WHERE id = 1").fetchone()
         return json.loads(row["settings"]) if row else None
+
+    @staticmethod
+    def map_url(db):
+        row = db.execute("SELECT revision FROM venue_image WHERE id = 1").fetchone()
+        return f'/venue-map?v={row["revision"]}' if row else "/venue-default.png"
+
+    def map_image(self):
+        with closing(self.connect()) as db:
+            row = db.execute("SELECT png FROM venue_image WHERE id = 1").fetchone()
+            return row["png"] if row else (ROOT / "static" / "venue-default.png").read_bytes()
 
     @staticmethod
     def participant_name(participant_id):
@@ -190,9 +234,9 @@ class Seating:
             owner = viewer == target
             seat = None
             if row["seat_id"]:
-                settings = self.settings(db)
+                layout = Venue(self.settings(db))
                 table_id, number = row["seat_id"].rsplit("-", 1)
-                label = next(table["label"] for table in settings["tables"] if table["id"] == table_id)
+                label = next(table["label"] for table in layout.tables if table["id"] == table_id)
                 seat = {"id": row["seat_id"], "label": f"{label} · {number} 号座"}
             result = {"id": target, "display_name": row["public_name"] or self.participant_name(target),
                       "owner": owner, "seat": seat, "profile": profile if owner or visible else {}}
@@ -224,6 +268,7 @@ class Seating:
         with closing(self.connect()) as db, db:
             db.execute("BEGIN")
             layout = Venue(self.settings(db))
+            floor = {"image_url": self.map_url(db), "radius": layout.radius}
             viewer = self.identity(db, token)
             people = []
             occupants = {}
@@ -255,7 +300,7 @@ class Seating:
                 seats.append({**seat, "status": status, "occupant": occupants.get(seat["id"])})
             tables.append({**table, "seats": seats})
         now = datetime.now(timezone.utc)
-        return {"event": layout.event, "phase": layout.phase(now), "tables": tables, "participants": people, "me": me}
+        return {"event": layout.event, "phase": layout.phase(now), "map": floor, "tables": tables, "participants": people, "me": me}
 
     def change_seat(self, token, target, expected):
         with closing(self.connect()) as db, db:
@@ -346,7 +391,8 @@ class Seating:
                 profile, visible = self.profile_data(row)
                 person = {key: row[key] for key in ("id", "public_name", "name", "email", "seat_id")}
                 participants.append({**person, "profile": profile, "visible": visible})
-            return {"username": username, "settings": self.settings(db), "participants": participants}
+            settings = {**self.settings(db), "image_url": self.map_url(db)}
+            return {"username": username, "settings": settings, "participants": participants}
 
     def update_event(self, token, settings):
         with closing(self.connect()) as db, db:
@@ -355,14 +401,17 @@ class Seating:
             try:
                 layout = Venue(settings)
                 layout.check_reservations(db)
+                image = decode_map_png(settings["image"]) if "image" in settings else None
             except ValueError as error:
                 raise RequestError(HTTPStatus.BAD_REQUEST, str(error)) from None
             except (AttributeError, KeyError, TypeError):
                 raise RequestError(HTTPStatus.BAD_REQUEST, "场地配置格式不正确。") from None
-            tables = [{key: value for key, value in table.items() if key != "seats"} for table in layout.tables]
-            settings = {**layout.event, "tables": tables,
-                        "blocked_seats": [seat_id for seat_id, seat in layout.seats.items() if seat["blocked"]]}
-            db.execute("UPDATE venue_settings SET settings = ? WHERE id = 1", (json.dumps(settings),))
+            db.execute("UPDATE venue_map_settings SET settings = ? WHERE id = 1", (json.dumps(layout.settings()),))
+            if image is not None:
+                db.execute("""
+                    INSERT INTO venue_image VALUES (1, ?, ?)
+                    ON CONFLICT (id) DO UPDATE SET revision = excluded.revision, png = excluded.png
+                """, (secrets.token_hex(8), image))
 
     def save_registration(self, token, data):
         with closing(self.connect()) as db, db:
@@ -425,7 +474,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Security-Policy", "default-src 'self'; style-src-attr 'unsafe-inline'; frame-ancestors 'none'")
+        self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' blob:; style-src-attr 'unsafe-inline'; frame-ancestors 'none'")
         if cookie:
             self.send_header("Set-Cookie", cookie)
         self.end_headers()
@@ -443,6 +492,8 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(HTTPStatus.OK, (ROOT / "static" / filename).read_bytes(), content_type)
         elif path == "/api/state":
             self.reply_json(HTTPStatus.OK, self.server.seating.snapshot(self.token()))
+        elif path == "/venue-map":
+            self.reply(HTTPStatus.OK, self.server.seating.map_image(), "image/png")
         elif path == "/api/profile" or PROFILE_PATH.fullmatch(path.removeprefix("/api")):
             try:
                 match = PROFILE_PATH.fullmatch(path.removeprefix("/api"))
@@ -460,12 +511,12 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.reply_json(HTTPStatus.NOT_FOUND, {"error": "页面不存在。"})
 
-    def read_json(self):
+    def read_json(self, size_limit=65536):
         if self.headers.get_content_type() != "application/json":
             raise RequestError(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "请求格式不正确。")
         try:
             size = int(self.headers.get("Content-Length", "0"))
-            if not 0 < size <= 65536:
+            if not 0 < size <= size_limit:
                 raise ValueError
             data = json.loads(self.rfile.read(size))
             if not isinstance(data, dict):
@@ -478,7 +529,12 @@ class Handler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         seating = self.server.seating
         try:
-            data = self.read_json()
+            if path == "/api/admin/event":
+                with closing(seating.connect()) as db:
+                    seating.require_admin(db, self.token(organizer=True))
+                data = self.read_json(PNG_LIMIT * 4 // 3 + 1024 * 1024)
+            else:
+                data = self.read_json()
             if path.startswith("/api/admin/"):
                 self.admin_post(path, data)
                 return

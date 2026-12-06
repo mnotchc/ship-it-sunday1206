@@ -4,7 +4,7 @@ const byId = (id) => document.getElementById(id);
 const loginForm = byId("admin-login");
 const eventForm = byId("event-form");
 const registrationForm = byId("registration-form");
-const tableSettings = byId("table-settings");
+const venueEditor = new VenueEditor(byId("venue-editor"), notice);
 const times = ["opens_at", "starts_at", "protection_ends_at"];
 let current;
 let busy = false;
@@ -53,58 +53,13 @@ function action(label, run, className = "secondary") {
   return button;
 }
 
-function addTable(table, reserved = [], saved = false) {
-  const fieldset = box("fieldset", "", "table-settings");
-  const grid = box("div", "", "settings-grid");
-  const fields = [
-    ["id", "桌位编号", table.id], ["label", "桌名", table.label], ["row", "行", table.row, "number"],
-    ["column", "列", table.column, "number"], ["seat_count", "座位数", table.seat_count, "number"],
-    ["features", "位置说明", table.features], ["reserved", "保留座号", reserved.join(", ")],
-  ];
-  for (const [name, text, value, type = "text"] of fields) {
-    const label = box("label", text);
-    const input = box("input");
-    input.dataset.field = name;
-    input.type = type;
-    input.value = value ?? "";
-    input.required = !["features", "reserved"].includes(name);
-    if (type === "number") {
-      input.min = "1";
-      input.max = "24";
-    }
-    if (saved && name === "id") input.readOnly = true;
-    label.append(input);
-    grid.append(label);
-  }
-  fieldset.append(box("legend", table.label), grid, action("移除此桌", () => fieldset.remove(), "quiet"));
-  tableSettings.append(fieldset);
-}
-
-function readTables() {
-  const tables = [];
-  const blockedSeats = [];
-  for (const fieldset of tableSettings.children) {
-    const fields = Object.fromEntries([...fieldset.querySelectorAll("input")].map((input) => [input.dataset.field, input.value.trim()]));
-    const { id, label, row, column, seat_count, features, reserved } = fields;
-    tables.push({ id, label, row: Number(row), column: Number(column), seat_count: Number(seat_count), features });
-    for (const number of reserved.split(/[,，\s]+/).filter(Boolean)) blockedSeats.push(`${id}-${number}`);
-  }
-  return { tables, blocked_seats: blockedSeats };
-}
-
 function showSettings(settings) {
   for (const key of ["name", "venue", "timezone", "description", "rules"]) {
     eventForm.elements.namedItem(key).value = settings[key];
   }
   for (const key of times) eventForm.elements.namedItem(key).value = settings[key].slice(0, 16);
   eventForm.elements.namedItem("offset").value = settings.opens_at.slice(-6);
-  for (const key of ["front", "back"]) eventForm.elements.namedItem(key).value = settings.landmarks[key];
-  tableSettings.replaceChildren();
-  for (const table of settings.tables) {
-    const reserved = settings.blocked_seats.filter((id) => id.startsWith(`${table.id}-`))
-      .map((id) => id.slice(table.id.length + 1)).filter((id) => /^\d+$/.test(id));
-    addTable(table, reserved, true);
-  }
+  venueEditor.configure(settings);
 }
 
 function showPeople() {
@@ -123,7 +78,7 @@ function showPeople() {
     const number = seatParts.pop();
     const tableId = seatParts.join("-");
     const table = current.settings.tables.find((item) => item.id === tableId);
-    const seat = table ? `${table.label} · ${number} 号座` : "未选座";
+    const seat = table ? `${String(table.number).padStart(2, "0")} 桌 · ${number} 号座` : "未选座";
     info.append(box("strong", display), box("span", `${person.email || "未关联报名"} · ${seat}`));
     row.append(info);
     if (person.seat_id) {
@@ -187,20 +142,10 @@ byId("admin-logout").addEventListener("click", () => run(async () => {
   displayLogin();
 }, "已退出后台。"));
 
-byId("add-table").addEventListener("click", () => {
-  const { tables } = readTables();
-  let next = 1;
-  while (tables.some((table) => table.id === `T${next}`)) next++;
-  let position = 0;
-  while (tables.some((table) => table.row === Math.floor(position / 3) + 1 && table.column === position % 3 + 1)) position++;
-  addTable({ id: `T${next}`, label: `${next} 桌`, row: Math.floor(position / 3) + 1, column: position % 3 + 1, seat_count: 6 });
-});
-
 eventForm.addEventListener("submit", (event) => {
   event.preventDefault();
   const fields = Object.fromEntries(new FormData(eventForm));
-  const { front, back, offset, ...settings } = fields;
-  settings.landmarks = { front, back };
+  const { offset, ...settings } = fields;
   try {
     new Intl.DateTimeFormat("zh-CN", { timeZone: settings.timezone });
   } catch {
@@ -209,7 +154,11 @@ eventForm.addEventListener("submit", (event) => {
   }
   for (const key of times) settings[key] += `:00${offset}`;
   run(async () => {
-    current = await api("event", { ...settings, ...readTables() });
+    const layout = await venueEditor.values().catch((error) => {
+      error.status = 400;
+      throw error;
+    });
+    current = await api("event", { ...settings, ...layout });
     showSettings(current.settings);
     showPeople();
   }, "活动与场地已保存。");

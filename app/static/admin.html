@@ -6,6 +6,8 @@
   <title>主办方后台 · Social Seating</title>
   <link rel="stylesheet" href="/style.css">
   <script src="/profile-fields.js" defer></script>
+  <script src="/venue-map.js" defer></script>
+  <script src="/venue-editor.js" defer></script>
   <script src="/admin.js" defer></script>
 </head>
 <body>
@@ -35,14 +37,43 @@
         <label>活动介绍 <textarea name="description" rows="2" maxlength="1000"></textarea></label>
         <label>预约须知 <textarea name="rules" rows="2" maxlength="1000"></textarea></label>
         <h2>场地地图</h2>
-        <div class="settings-grid">
-          <label>地图上方地标 <input name="front" maxlength="60"></label>
-          <label>地图下方地标 <input name="back" maxlength="60"></label>
-        </div>
-        <p class="muted">从地图左上角开始数行列。座位依次编号，前一半在桌子上方。保留座请填写座号，用逗号分隔。</p>
-        <div id="table-settings" class="settings-form"></div>
+        <section id="venue-editor" class="venue-editor" aria-label="编辑场地地图">
+          <div class="map-editor-view">
+            <div class="map-heading" aria-label="地图工具">
+              <p id="editor-hint" class="muted" aria-live="polite"></p>
+              <div class="map-zoom" id="editor-zoom" aria-label="地图缩放">
+                <button class="quiet" data-zoom="out" aria-label="缩小编辑地图" type="button">−</button>
+                <button class="quiet" data-zoom="in" aria-label="放大编辑地图" type="button">+</button>
+              </div>
+            </div>
+            <div class="map-scroll" tabindex="0" aria-label="可编辑会场地图">
+              <div class="map-canvas" id="editor-canvas">
+                <img class="map-image" id="editor-image" alt="会场底图预览" draggable="false">
+                <div id="editor-markers" class="map-markers"></div>
+              </div>
+            </div>
+          </div>
+          <div class="map-editor-tools settings-form">
+            <label>更换底图 <input id="editor-file" type="file" accept="image/png"></label>
+            <p class="muted">PNG，最大 5 MB。换图后可检查并调整标记位置。</p>
+            <button class="secondary" id="editor-add-table" type="button" aria-pressed="false">添加桌号</button>
+            <label>当前桌号 <select id="editor-table"></select></label>
+            <div class="editor-modes" aria-label="编辑模式">
+              <button class="secondary" id="editor-add-seat" type="button" aria-pressed="false">添加座位</button>
+              <button class="secondary" id="editor-drag" type="button" aria-pressed="true">拖动位置</button>
+            </div>
+            <label>统一点击半径 <output id="editor-radius-value" for="editor-radius"></output>
+              <input id="editor-radius" type="range" min="0.6" max="5" step="0.1" value="1.4">
+            </label>
+            <label>当前座位 <select id="editor-seat"></select></label>
+            <label class="check-label"><input id="editor-reserved" type="checkbox"> 设为保留座</label>
+            <div class="editor-modes">
+              <button class="quiet" id="editor-remove-seat" type="button">移除座位</button>
+              <button class="quiet" id="editor-remove-table" type="button">移除桌子</button>
+            </div>
+          </div>
+        </section>
         <div class="admin-actions">
-          <button id="add-table" class="secondary" type="button">添加桌子</button>
           <button class="primary" type="submit">保存活动与场地</button>
           <a href="/" target="_blank" rel="noopener">查看场地地图</a>
         </div>

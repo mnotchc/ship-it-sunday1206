@@ -3,6 +3,8 @@
 const byId = (id) => document.getElementById(id);
 const confirmation = byId("confirmation");
 const popup = byId("map-popup");
+const mapCanvas = byId("map-canvas");
+const mapImage = byId("map-image");
 const statusLabels = { free: "空座", occupied: "已预约", mine: "我的座位", blocked: "保留座" };
 const statusIcons = { occupied: "●", mine: "✓", blocked: "×" };
 let state;
@@ -68,11 +70,14 @@ function setState(next) {
   if (JSON.stringify(next) === JSON.stringify(state)) return;
   state = next;
   render();
-  if (linkedSeat) {
-    const seat = linkedSeat;
-    linkedSeat = null;
-    locateSeat(seat);
-  }
+  openLinkedSeat();
+}
+
+function openLinkedSeat() {
+  if (!state || !linkedSeat || !mapImage.naturalWidth) return;
+  const seat = linkedSeat;
+  linkedSeat = null;
+  locateSeat(seat);
 }
 
 async function refresh(recovering = false) {
@@ -137,9 +142,9 @@ function closePopup(restoreFocus = false) {
   const anchor = popupAnchor();
   popup.hidden = true;
   byId("map-feedback").hidden = true;
+  if (selection) byId(`table-${selection.table}`)?.classList.remove("active");
   selection = null;
   anchor?.setAttribute("aria-expanded", "false");
-  anchor?.closest(".table").classList.remove("active");
   if (restoreFocus) anchor?.focus({ preventScroll: true });
 }
 
@@ -148,7 +153,9 @@ function positionPopup() {
   if (popup.hidden || !anchor) return;
   const rect = anchor.getBoundingClientRect();
   const map = byId("map-view").querySelector(".map-scroll").getBoundingClientRect();
-  if (rect.right <= map.left || rect.left >= map.right || rect.bottom <= 0 || rect.top >= innerHeight) {
+  const outsideX = rect.right <= map.left || rect.left >= map.right;
+  const outsideY = rect.bottom <= Math.max(0, map.top) || rect.top >= Math.min(innerHeight, map.bottom);
+  if (outsideX || outsideY) {
     closePopup();
     return;
   }
@@ -179,44 +186,41 @@ function locateSeat(id) {
 function renderMap() {
   const layout = byId("tables");
   layout.replaceChildren();
-  layout.closest(".floor").style.setProperty("--columns", Math.max(...state.tables.map((table) => table.column)));
-  for (const position of ["front", "back"]) {
-    const name = state.event.landmarks[position];
-    byId(position).textContent = name ?? "";
-    byId(position).hidden = !name;
+  VenueMap.setRadius(mapCanvas, state.map.radius);
+  if (mapImage.getAttribute("src") !== state.map.image_url) {
+    mapImage.src = state.map.image_url;
   }
 
   let freeCount = 0;
   for (const table of state.tables) {
     const free = table.seats.filter((seat) => seat.status === "free").length;
     freeCount += free;
-    const card = node("div", "table");
-    card.style.gridColumn = table.column;
-    card.style.gridRow = table.row;
-    const tableButton = button("table-label", table.label, () => openPopup(table.id));
+    const tableButton = node("button", "map-marker map-table", String(table.number).padStart(2, "0"));
+    tableButton.type = "button";
     tableButton.id = `table-${table.id}`;
+    tableButton.dataset.table = table.id;
+    tableButton.title = `${table.label}，${free} 个空座`;
+    tableButton.setAttribute("aria-label", tableButton.title);
     tableButton.setAttribute("aria-haspopup", "dialog");
     tableButton.setAttribute("aria-controls", popup.id);
     tableButton.setAttribute("aria-expanded", "false");
-    tableButton.append(node("small", "", `${free} 个空座`));
-    const chairs = table.seats.map((seat) => {
-      const chair = button(`seat ${seat.status}`, statusIcons[seat.status] ?? seat.number, () => openPopup(table.id, seat.id));
+    VenueMap.place(tableButton, table);
+    layout.append(tableButton);
+    for (const seat of table.seats) {
+      const chair = node("button", `map-marker seat map-seat ${seat.status}`, statusIcons[seat.status] ?? seat.number);
+      chair.type = "button";
       const label = `${table.label} ${seat.number} 号座，${statusLabels[seat.status]}`;
       chair.title = label;
       chair.id = `chair-${seat.id}`;
+      chair.dataset.table = table.id;
+      chair.dataset.seat = seat.id;
       chair.setAttribute("aria-label", label);
       chair.setAttribute("aria-haspopup", "dialog");
       chair.setAttribute("aria-controls", popup.id);
       chair.setAttribute("aria-expanded", "false");
-      return chair;
-    });
-    const top = node("div", "chairs");
-    const bottom = node("div", "chairs");
-    const midpoint = Math.ceil(chairs.length / 2);
-    top.append(...chairs.slice(0, midpoint));
-    bottom.append(...chairs.slice(midpoint));
-    card.append(top, tableButton, bottom);
-    layout.append(card);
+      VenueMap.place(chair, seat);
+      layout.append(chair);
+    }
   }
   byId("free-count").textContent = `全场 ${freeCount} 个空座`;
 }
@@ -250,7 +254,7 @@ function renderMapPopup() {
   content.replaceChildren(heading);
   if (!seat) {
     const free = table.seats.filter((item) => item.status === "free").length;
-    const description = [table.features, `${table.seats.length} 个座位 · ${free} 个空座`].filter(Boolean).join(" · ");
+    const description = `${table.seats.length} 个座位 · ${free} 个空座`;
     content.append(node("p", "muted", description));
     const members = table.seats.flatMap((item) => {
       const person = occupantOf(item);
@@ -289,7 +293,7 @@ function renderMapPopup() {
   }
   popup.hidden = false;
   anchor.setAttribute("aria-expanded", "true");
-  anchor.closest(".table").classList.add("active");
+  byId(`table-${table.id}`).classList.add("active");
   positionPopup();
 }
 
@@ -384,6 +388,21 @@ byId("logout").addEventListener("click", () => mutate("/api/logout", {}, "已退
 byId("release").addEventListener("click", confirmRelease);
 byId("map-tab").addEventListener("click", () => showView(false));
 byId("people-tab").addEventListener("click", () => showView(true));
+VenueMap.zoom(mapCanvas, byId("map-zoom"));
+mapImage.addEventListener("load", () => { openLinkedSeat(); positionPopup(); });
+mapCanvas.addEventListener("click", (event) => {
+  if (event.detail > 0) {
+    const hit = VenueMap.hit(state.tables, mapCanvas.getBoundingClientRect(), event, state.map.radius);
+    if (hit) {
+      openPopup(hit.table.id, hit.seat.id);
+      return;
+    }
+  }
+  const marker = event.target.closest("button[data-table]");
+  if (marker && (!marker.dataset.seat || event.detail === 0)) {
+    openPopup(marker.dataset.table, marker.dataset.seat ?? null);
+  }
+});
 document.addEventListener("pointerdown", (event) => {
   if (!popup.hidden && !popup.contains(event.target) && !popupAnchor()?.contains(event.target)) closePopup();
 });

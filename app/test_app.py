@@ -1,4 +1,6 @@
+import base64
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from http.client import HTTPConnection
 import json
@@ -41,7 +43,9 @@ class SeatingTest(unittest.TestCase):
                 headers["Content-Type"] = "application/json"
                 connection.request("POST", path, json.dumps(data), headers)
             response = connection.getresponse()
-            return response.status, json.loads(response.read()), response.getheader("Set-Cookie", "")
+            content = response.read()
+            payload = content if response.getheader("Content-Type") == "image/png" else json.loads(content)
+            return response.status, payload, response.getheader("Set-Cookie", "")
         finally:
             connection.close()
 
@@ -184,7 +188,7 @@ class SeatingTest(unittest.TestCase):
         self.assertEqual(state["me"]["name"], "小岑")
 
         settings = dashboard["settings"]
-        settings["blocked_seats"].append("T1-2")
+        settings["tables"][0]["seats"][1]["blocked"] = True
         self.assertEqual(self.request("/api/admin/event", settings, admin)[0], 400)
         self.assertEqual(self.request("/api/admin/release", {"participant_id": person["id"], "seat_id": "T1-2"}, admin)[0], 200)
         settings["rules"] = "请从会场入口进入。"
@@ -193,8 +197,54 @@ class SeatingTest(unittest.TestCase):
         self.assertEqual(state["tables"][0]["seats"][1]["status"], "blocked")
         self.assertEqual(state["event"]["rules"], settings["rules"])
 
+    def test_map_upload_adjustment_and_reservation(self):
+        admin = self.admin_cookie()
+        settings = self.request("/api/admin/state", cookie=admin)[1]["settings"]
+        self.assertEqual(settings["image_url"], "/venue-default.png")
+        settings["tables"][0]["seats"][1].update(x=0.12, y=0.45)
+        settings["tables"][6]["seats"].append({"number": 1, "x": 0.72, "y": 0.39})
+        settings["radius"] = 0.023
+        self.assertEqual(self.request("/api/admin/event", {**settings, "image": "invalid"}, admin)[0], 400)
+        image = (ROOT / "static" / "venue-default.png").read_bytes()
+        settings["image"] = base64.b64encode(image).decode("ascii")
+        self.assertEqual(self.request("/api/admin/event", settings, admin)[0], 200)
+        state = self.request("/api/state")[1]
+        occupied = state["tables"][0]["seats"][1]
+        self.assertEqual((occupied["id"], occupied["x"], occupied["y"], occupied["status"]), ("T1-2", 0.12, 0.45, "occupied"))
+        self.assertEqual(state["map"]["radius"], 0.023)
+        self.assertTrue(state["map"]["image_url"].startswith("/venue-map?v="))
+        self.assertEqual(self.request(state["map"]["image_url"])[1], image)
+        cookie, = self.logins(1)
+        self.assertEqual(self.change(cookie, "T7-1")[0], 200)
+
 
 class ExistingDatabaseTest(unittest.TestCase):
+    def test_grid_settings_migrate_to_default_map(self):
+        config = json.loads((ROOT / "event.json").read_text(encoding="utf-8"))
+        with TemporaryDirectory() as directory:
+            database = Path(directory) / "grid.sqlite"
+            Seating(config, database)
+            legacy = {**config, "name": "主办方已保存的活动", "blocked_seats": ["T2-3"], "tables": [
+                {"id": f"T{index}", "seat_count": 6, "column": (index - 1) % 3 + 1, "row": (index - 1) // 3 + 1}
+                for index in range(1, 7)
+            ]}
+            del legacy["radius"]
+            db = sqlite3.connect(database)
+            try:
+                db.execute("INSERT INTO venue_settings VALUES (1, ?)", (json.dumps(legacy),))
+                db.execute("DELETE FROM venue_map_settings")
+                db.commit()
+            finally:
+                db.close()
+            state = Seating(config, database).snapshot("")
+            self.assertEqual(state["event"]["name"], legacy["name"])
+            self.assertEqual(len(state["tables"]), 12)
+            self.assertEqual(state["tables"][0]["seats"][1]["status"], "occupied")
+            self.assertEqual(state["tables"][1]["seats"][2]["status"], "blocked")
+            with closing(sqlite3.connect(database)) as db:
+                settings = db.execute("SELECT settings FROM venue_settings WHERE id = 1").fetchone()[0]
+                self.assertEqual(json.loads(settings), legacy)
+
     def test_existing_reservations_keep_their_identity(self):
         config = json.loads((ROOT / "event.json").read_text(encoding="utf-8"))
         with TemporaryDirectory() as directory:

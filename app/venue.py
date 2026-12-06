@@ -8,6 +8,44 @@ def required_text(value, label, limit=100):
     return value.strip()
 
 
+def map_point(item):
+    x, y = item["x"], item["y"]
+    if any(type(value) not in (int, float) or not 0 <= value <= 1 for value in (x, y)):
+        raise ValueError("桌号和座位都须放在底图范围内。")
+    return {"x": round(x, 6), "y": round(y, 6)}
+
+
+def upgrade_grid(settings, defaults):
+    """Place existing seat IDs on the default map without changing reservations."""
+    if "radius" in settings:
+        return settings
+    legacy = settings["tables"]
+    slots = defaults["tables"]
+    original_ids = {f"T{number}" for number in range(1, 7)}
+    stock = {table["id"] for table in legacy} == original_ids
+    blocked = set(settings["blocked_seats"])
+    tables = []
+    for index, table in enumerate(legacy):
+        number = int(table["id"][1:]) if stock else index + 1
+        if number <= len(slots):
+            slot = slots[number - 1]
+        else:
+            slot = {"x": (table["column"] - 0.5) / 24, "y": (table["row"] - 0.5) / 24, "seats": []}
+        positions = {seat["number"]: seat for seat in slot["seats"]}
+        seats = []
+        for chair in range(1, table["seat_count"] + 1):
+            row, column = divmod(chair - 1, 6)
+            position = positions.get(chair) or {
+                "x": min(0.98, max(0.02, slot["x"] + (column - 2.5) * 0.02)),
+                "y": min(0.98, max(0.02, slot["y"] + (row - 1.5) * 0.04)),
+            }
+            seats.append({**map_point(position), "number": chair, "blocked": f'{table["id"]}-{chair}' in blocked})
+        tables.append({**map_point(slot), "id": table["id"], "number": number, "seats": seats})
+    if stock:
+        tables.extend(slots[6:])
+    return {**settings, "radius": defaults["radius"], "tables": tables}
+
+
 class Venue:
     def __init__(self, config):
         self.event = {key: required_text(config.get(key), label, limit) for key, label, limit in (
@@ -15,8 +53,6 @@ class Venue:
             ("opens_at", "选座开放时间", 40), ("starts_at", "活动开始时间", 40),
             ("protection_ends_at", "预约保护结束时间", 40),
         )}
-        self.event["landmarks"] = {position: config["landmarks"].get(position, "").strip()
-                                   for position in ("front", "back")}
         for key in ("description", "rules"):
             value = config.get(key, "")
             if not isinstance(value, str) or len(value) > 1000:
@@ -32,35 +68,42 @@ class Venue:
         if any(value.utcoffset() is None for value in times) or tuple(sorted(times)) != times:
             raise ValueError("请填写 UTC 偏移，时间顺序为选座开放、活动开始、预约保护结束。")
 
-        blocked = set(config["blocked_seats"])
+        self.radius = config["radius"]
+        if type(self.radius) not in (int, float) or not 0.006 <= self.radius <= 0.05:
+            raise ValueError("点击半径须为底图宽度的 0.6% 至 5%。")
         self.tables = []
         self.seats = {}
         table_ids = set()
-        positions = set()
+        table_numbers = set()
         for table in config["tables"]:
             table_id = table["id"]
-            row, column, count = (table[key] for key in ("row", "column", "seat_count"))
+            number = table["number"]
             if not isinstance(table_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,24}", table_id):
-                raise ValueError("桌位编号只能包含字母、数字、下划线和短横线，最多 24 字符。")
-            if any(type(value) is not int or not 1 <= value <= 24 for value in (row, column, count)):
-                raise ValueError("桌位的行、列和座位数须为 1 至 24 的整数。")
-            if table_id in table_ids or (row, column) in positions:
-                raise ValueError("桌位编号及其行列位置均不能重复。")
+                raise ValueError("桌子的内部编号格式不正确。")
+            if type(number) is not int or not 1 <= number <= 9999:
+                raise ValueError("桌号须为 1 至 9999 的整数。")
+            if table_id in table_ids or number in table_numbers:
+                raise ValueError("桌号不能重复。")
             table_ids.add(table_id)
-            positions.add((row, column))
+            table_numbers.add(number)
             seats = []
-            for number in range(1, count + 1):
-                seat_id = f"{table_id}-{number}"
-                seat = {"id": seat_id, "number": number, "blocked": seat_id in blocked}
+            for raw in table["seats"]:
+                seat_number = raw["number"]
+                if type(seat_number) is not int or not 1 <= seat_number <= 9999:
+                    raise ValueError("座号须为 1 至 9999 的整数。")
+                seat_id = f"{table_id}-{seat_number}"
+                if seat_id in self.seats or type(raw.get("blocked", False)) is not bool:
+                    raise ValueError("同一张桌的座号不能重复，且保留状态须明确。")
+                seat = {**map_point(raw), "id": seat_id, "number": seat_number, "blocked": raw.get("blocked", False)}
                 seats.append(seat)
                 self.seats[seat_id] = seat
-            self.tables.append({"id": table_id, "label": required_text(table["label"], "桌名", 30),
-                                "row": row, "column": column, "seat_count": count,
-                                "features": table.get("features", "").strip(), "seats": seats})
-        if not self.tables or len(self.tables) > 100:
-            raise ValueError("场地请设置 1 至 100 张桌子。")
-        if blocked - self.seats.keys():
-            raise ValueError("保留座配置中包含不存在的座位。")
+            self.tables.append({**map_point(table), "id": table_id, "number": number, "label": f"{number:02d} 桌",
+                                "seats": sorted(seats, key=lambda seat: seat["number"])})
+        self.tables.sort(key=lambda table: table["number"])
+
+    def settings(self):
+        tables = [{key: value for key, value in table.items() if key != "label"} for table in self.tables]
+        return {**self.event, "radius": self.radius, "tables": tables}
 
     def phase(self, now):
         if now < self.opens_at:

@@ -6,6 +6,7 @@
   <meta name="theme-color" content="#f6f5ef">
   <title>Social Seating · 活动选座</title>
   <link rel="stylesheet" href="/style.css">
+  <script src="/venue-map.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
@@ -28,12 +29,17 @@
           <button id="people-tab" type="button" aria-pressed="false" aria-controls="people-view">参会者</button>
         </nav>
         <div id="map-view">
-          <div class="map-heading"><h2>会场座位</h2><span id="free-count"></span></div>
+          <div class="map-heading"><h2>会场座位</h2><span id="free-count"></span>
+            <div class="map-zoom" id="map-zoom" aria-label="地图缩放">
+              <button class="quiet" data-zoom="out" aria-label="缩小地图" type="button">−</button>
+              <button class="quiet" data-zoom="in" aria-label="放大地图" type="button">+</button>
+            </div>
+          </div>
+          <p class="map-pan-hint muted">滑动查看地图，使用＋／−缩放。</p>
           <div class="map-scroll" tabindex="0" aria-label="会场地图，可横向滚动">
-            <div class="floor">
-              <div id="front" class="landmark" hidden></div>
-              <div id="tables" class="tables"></div>
-              <div id="back" class="landmark entry" hidden></div>
+            <div class="map-canvas" id="map-canvas">
+              <img id="map-image" class="map-image" alt="会场平面图" draggable="false">
+              <div id="tables" class="map-markers"></div>
             </div>
           </div>
           <ul class="legend" aria-label="座位图例">
