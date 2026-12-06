@@ -2,6 +2,11 @@
 
 const byId = (id) => document.getElementById(id);
 const confirmation = byId("confirmation");
+const aiDialog = byId("ai-dialog");
+const aiPreview = byId("ai-preview");
+const aiFeedback = byId("ai-feedback");
+const aiReload = byId("ai-reload");
+const aiCopy = byId("ai-copy");
 const popup = byId("map-popup");
 const mapCanvas = byId("map-canvas");
 const mapImage = byId("map-image");
@@ -389,6 +394,7 @@ function render() {
   byId("my-seat").hidden = !me;
   byId("my-seat").textContent = location?.label ?? "尚未选座";
   byId("release").hidden = !location || state.phase === "closed";
+  byId("ai-seating").hidden = !me;
   renderMap();
   renderPeople();
   renderMapPopup();
@@ -403,6 +409,47 @@ function confirmRelease() {
   confirmation.returnValue = "";
   confirmation.showModal();
 }
+
+async function loadAiPrompt() {
+  if (aiReload.disabled) return;
+  aiReload.disabled = true;
+  aiCopy.disabled = true;
+  aiPreview.disabled = true;
+  aiFeedback.textContent = "正在生成最新的座位快照…";
+  try {
+    const { prompt } = await request("/api/seating-prompt");
+    aiPreview.value = prompt;
+    aiPreview.disabled = false;
+    aiCopy.disabled = false;
+    aiFeedback.textContent = "";
+  } catch (error) {
+    aiPreview.value = "";
+    aiFeedback.textContent = error.fromServer ? error.message : "加载失败，请重新生成预览。";
+  } finally {
+    aiReload.disabled = false;
+  }
+}
+
+byId("ai-seating").addEventListener("click", () => {
+  aiPreview.value = "";
+  aiDialog.showModal();
+  loadAiPrompt();
+});
+aiReload.addEventListener("click", loadAiPrompt);
+aiPreview.addEventListener("input", () => {
+  aiCopy.disabled = !aiPreview.value.trim();
+  aiFeedback.textContent = "";
+});
+aiCopy.addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText(aiPreview.value);
+    aiFeedback.textContent = "已复制。打开你常用的 AI，粘贴后发送。";
+  } catch {
+    aiPreview.focus();
+    aiPreview.select();
+    aiFeedback.textContent = "自动复制失败，已选中文本。请用键盘快捷键或长按手动复制。";
+  }
+});
 
 confirmation.addEventListener("close", () => {
   if (confirmation.returnValue !== "confirm") return;

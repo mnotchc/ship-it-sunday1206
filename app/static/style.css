@@ -118,6 +118,10 @@ dialog { width: min(400px, calc(100% - 32px)); padding: 20px; border: 1px solid 
 dialog::backdrop { background: #19291da0; }
 #confirm-text { margin-block: 10px 17px; }
 .dialog-actions { display: flex; justify-content: end; gap: 8px; }
+#ai-seating { margin-top: 8px; }
+#ai-dialog { width: min(680px, calc(100% - 28px)); }
+#ai-dialog .dialog-actions { flex-wrap: wrap; }
+#ai-preview { min-height: 120px; max-height: 40vh; resize: vertical; }
 
 .admin-header, .admin-actions { display: flex; justify-content: space-between; flex-wrap: wrap; align-items: center; gap: 10px; }
 .admin-header a, .admin-actions a { color: var(--green-dark); }

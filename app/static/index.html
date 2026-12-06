@@ -67,6 +67,7 @@
           <p id="my-name" class="muted" hidden></p>
           <p id="my-seat" class="my-seat" hidden></p>
           <button type="button" id="release" class="secondary" hidden>取消预约</button>
+          <button type="button" id="ai-seating" class="secondary" hidden>让我的 AI 帮我选座</button>
           <form id="login" hidden>
             <p class="muted" id="login-description">用报名姓名和邮箱登录后，即可查看座位和参会者。</p>
             <label for="name" id="login-name-label">报名姓名</label>
@@ -90,6 +91,20 @@
       <div class="dialog-actions">
         <button class="secondary" value="cancel" autofocus>返回</button>
         <button class="primary" value="confirm" id="confirm-button"></button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="ai-dialog" aria-labelledby="ai-title">
+    <form method="dialog">
+      <h2 id="ai-title">让我的 AI 帮我选座</h2>
+      <p>预览包含你已保存的资料和当前座位状态。你可以删掉不想分享的内容，再复制给信任的 AI。拿到建议后，回网站确认空位并预约。</p>
+      <label for="ai-preview">选座 Prompt 预览</label>
+      <textarea id="ai-preview" rows="12" spellcheck="false" disabled></textarea>
+      <p id="ai-feedback" role="status"></p>
+      <div class="dialog-actions">
+        <button type="submit" class="quiet">关闭</button>
+        <button type="button" class="secondary" id="ai-reload">重新生成预览</button>
+        <button type="button" class="primary" id="ai-copy" disabled>复制完整 Prompt</button>
       </div>
     </form>
   </dialog>
