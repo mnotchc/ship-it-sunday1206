@@ -1,10 +1,12 @@
 "use strict";
 
 class VenueEditor {
-  constructor(root, report) {
+  constructor(root, report, onChange) {
     const get = (id) => root.querySelector(`#editor-${id}`);
     this.root = root;
     this.report = report;
+    this.onChange = onChange;
+    this.occupied = new Set();
     this.canvas = get("canvas");
     this.markers = get("markers");
     this.image = get("image");
@@ -15,9 +17,7 @@ class VenueEditor {
     this.radiusValue = get("radius-value");
     this.reserved = get("reserved");
     this.hint = get("hint");
-    this.modeButtons = { table: get("add-table"), seat: get("add-seat"), drag: get("drag") };
-    this.removeSeat = get("remove-seat");
-    this.removeTable = get("remove-table");
+    this.modeButtons = { table: get("add-table"), seat: get("add-seat"), drag: get("drag"), remove: get("remove") };
 
     for (const [mode, button] of Object.entries(this.modeButtons)) {
       button.addEventListener("click", () => this.setMode(mode));
@@ -26,27 +26,21 @@ class VenueEditor {
     this.tablePicker.addEventListener("change", () => this.select(this.tablePicker.value));
     this.seatPicker.addEventListener("change", () => this.select(this.tableId, Number(this.seatPicker.value) || null));
     this.radiusInput.addEventListener("input", () => this.setRadius(Number(this.radiusInput.value) / 100));
+    this.radiusInput.addEventListener("change", () => this.onChange());
     this.reserved.addEventListener("change", () => {
       const seat = this.currentSeat();
       if (seat) seat.blocked = this.reserved.checked;
       this.render();
-    });
-    this.removeSeat.addEventListener("click", () => {
-      const table = this.currentTable();
-      if (!table) return;
-      table.seats = table.seats.filter((seat) => seat.number !== this.seatNumber);
-      this.seatNumber = null;
-      this.render();
-    });
-    this.removeTable.addEventListener("click", () => {
-      this.tables = this.tables.filter((table) => table.id !== this.tableId);
-      this.select(this.tables[0]?.id ?? "");
-      this.render();
+      this.onChange();
     });
     this.canvas.addEventListener("click", (event) => this.click(event));
     this.canvas.addEventListener("pointerdown", (event) => this.beginDrag(event));
     this.canvas.addEventListener("pointermove", (event) => this.moveDrag(event));
-    this.canvas.addEventListener("lostpointercapture", () => { this.drag = null; });
+    this.canvas.addEventListener("lostpointercapture", () => {
+      const drag = this.drag;
+      this.drag = null;
+      if (drag && (drag.target.x !== drag.startX || drag.target.y !== drag.startY)) this.onChange();
+    });
     VenueMap.zoom(this.canvas, get("zoom"));
   }
 
@@ -91,7 +85,8 @@ class VenueEditor {
       if (probe.naturalWidth > 6000 || probe.naturalHeight > 6000) throw new Error();
       this.imageFile = file;
       this.replaceImage(preview);
-      this.report("已预览新底图，保存后会应用到前台。");
+      this.loadingImage = false;
+      this.onChange();
     } catch {
       URL.revokeObjectURL(preview);
       if (this.fileInput.files[0] === file) this.report("无法读取底图，请选择宽高均不超过 6000 像素的有效 PNG。", true);
@@ -102,16 +97,30 @@ class VenueEditor {
 
   async values() {
     if (this.loadingImage) throw new Error("底图还在加载，请稍后保存。");
-    const values = { radius: this.radius, tables: this.tables };
-    if (this.imageFile) {
+    const values = { radius: this.radius, tables: structuredClone(this.tables) };
+    const file = this.imageFile;
+    if (file) {
       values.image = await new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve(reader.result.split(",", 2)[1]);
         reader.onerror = () => reject(new Error("无法读取底图，请重新选择。"));
-        reader.readAsDataURL(this.imageFile);
+        reader.readAsDataURL(file);
       });
     }
-    return values;
+    return { values, file };
+  }
+
+  imageSaved(file, url) {
+    if (file && file === this.imageFile) {
+      this.imageFile = null;
+      if (!this.loadingImage) this.fileInput.value = "";
+      this.replaceImage(url);
+    }
+  }
+
+  showReservations(participants) {
+    this.occupied = new Set(participants.map((person) => person.seat_id).filter(Boolean));
+    this.updateControls();
   }
 
   currentTable() { return this.tables.find((table) => table.id === this.tableId); }
@@ -147,15 +156,21 @@ class VenueEditor {
       ...(table?.seats ?? []).map((item) => new Option(`${item.number} 号座`, item.number)));
     this.seatPicker.value = seat?.number ?? "";
     this.reserved.checked = seat?.blocked ?? false;
-    this.reserved.disabled = this.removeSeat.disabled = !seat;
-    this.removeTable.disabled = this.modeButtons.seat.disabled = !table;
+    this.reserved.disabled = !seat || this.occupied.has(`${this.tableId}-${seat.number}`);
+    this.modeButtons.remove.disabled = this.modeButtons.seat.disabled = !table;
     this.canvas.dataset.mode = this.mode;
     for (const [mode, button] of Object.entries(this.modeButtons)) button.setAttribute("aria-pressed", String(mode === this.mode));
     this.hint.textContent = this.mode === "table" ? "点击底图放置桌号。" : this.mode === "seat" && table
-      ? `点击底图为 ${table.number} 桌连续添加座位，座号自动递增。` : "拖动桌号或座位调整位置。";
+      ? `点击底图为 ${table.number} 桌连续添加座位，座号自动递增。`
+      : this.mode === "remove" ? "点椅子移除座位，点桌号移除整桌。已有预约时请先释放。" : "拖动桌号或座位调整位置。";
     for (const marker of this.markers.children) {
       const selected = marker.dataset.table === this.tableId;
       marker.classList.toggle("active", selected && (!marker.dataset.seat || Number(marker.dataset.seat) === this.seatNumber));
+      if (marker.dataset.seat && !marker.classList.contains("blocked")) {
+        const occupied = this.occupied.has(`${marker.dataset.table}-${marker.dataset.seat}`);
+        marker.classList.toggle("occupied", occupied);
+        marker.classList.toggle("free", !occupied);
+      }
     }
   }
 
@@ -182,10 +197,11 @@ class VenueEditor {
     if (!this.image.naturalWidth) return;
     const marker = event.target.closest("button[data-table]");
     if (marker) {
+      if (this.mode === "remove") return this.remove(marker.dataset.table, Number(marker.dataset.seat) || null);
       this.select(marker.dataset.table, Number(marker.dataset.seat) || null);
       return;
     }
-    if (this.mode === "drag") return;
+    if (this.mode !== "table" && this.mode !== "seat") return;
     const point = VenueMap.point(this.image.getBoundingClientRect(), event);
     if (this.mode === "table") {
       let number = Math.max(0, ...this.tables.map((table) => table.number)) + 1;
@@ -203,6 +219,25 @@ class VenueEditor {
       this.seatNumber = number;
     }
     this.render();
+    this.onChange();
+  }
+
+  remove(tableId, seatNumber) {
+    const table = this.tables.find((item) => item.id === tableId);
+    const affected = seatNumber ? [seatNumber] : table.seats.map((seat) => seat.number);
+    if (affected.some((number) => this.occupied.has(`${tableId}-${number}`))) {
+      this.report("需要先释放相关预约，才能移除座位或桌子。", true);
+      return;
+    }
+    if (seatNumber) {
+      table.seats = table.seats.filter((seat) => seat.number !== seatNumber);
+      this.select(tableId);
+    } else {
+      this.tables = this.tables.filter((item) => item !== table);
+      if (this.tableId === tableId) this.select(this.tables[0]?.id ?? "");
+    }
+    this.render();
+    this.onChange();
   }
 
   beginDrag(event) {
@@ -214,7 +249,8 @@ class VenueEditor {
     const target = seat ?? table;
     const origin = VenueMap.point(this.image.getBoundingClientRect(), event);
     this.select(table.id, seat?.number ?? null);
-    this.drag = { marker, target, pointer: event.pointerId, dx: target.x - origin.x, dy: target.y - origin.y };
+    this.drag = { marker, target, pointer: event.pointerId, startX: target.x, startY: target.y,
+      dx: target.x - origin.x, dy: target.y - origin.y };
     this.canvas.setPointerCapture(event.pointerId);
   }
 

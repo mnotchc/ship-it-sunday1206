@@ -23,7 +23,7 @@ from venue import Venue, required_text, upgrade_grid
 
 
 ROOT = Path(__file__).resolve().parent
-VERSION = "0.0.5"
+VERSION = "0.0.6"
 SESSION_SECONDS = 86400
 PNG_LIMIT = 5 * 1024 * 1024
 STATIC_FILES = {
@@ -253,16 +253,20 @@ class Seating:
                 raise RequestError(HTTPStatus.UNAUTHORIZED, "请先登录活动，再保存个人资料。")
             if set(data) != {"profile", "public_name", "visible"} or type(data["visible"]) is not bool:
                 raise RequestError(HTTPStatus.BAD_REQUEST, "资料格式不正确，请刷新后重试。")
-            try:
-                nickname = profile_text(data["public_name"], 80)
-                profile = normalize_profile(data["profile"])
-            except ValueError as error:
-                raise RequestError(HTTPStatus.BAD_REQUEST, str(error)) from None
-            db.execute("UPDATE participants SET public_name = ? WHERE id = ?", (nickname or None, person))
-            db.execute("""
-                INSERT INTO profiles VALUES (?, ?, ?)
-                ON CONFLICT (participant_id) DO UPDATE SET details = excluded.details, visible = excluded.visible
-            """, (person, json.dumps(profile, ensure_ascii=False), data["visible"]))
+            self.write_profile(db, person, data, data["visible"])
+
+    @staticmethod
+    def write_profile(db, participant_id, data, visible):
+        try:
+            nickname = profile_text(data["public_name"], 80)
+            profile = normalize_profile(data["profile"])
+        except ValueError as error:
+            raise RequestError(HTTPStatus.BAD_REQUEST, str(error)) from None
+        db.execute("UPDATE participants SET public_name = ? WHERE id = ?", (nickname or None, participant_id))
+        db.execute("""
+            INSERT INTO profiles VALUES (?, ?, ?)
+            ON CONFLICT (participant_id) DO UPDATE SET details = excluded.details, visible = excluded.visible
+        """, (participant_id, json.dumps(profile, ensure_ascii=False), visible))
 
     def snapshot(self, token):
         with closing(self.connect()) as db, db:
@@ -270,6 +274,9 @@ class Seating:
             layout = Venue(self.settings(db))
             floor = {"image_url": self.map_url(db), "radius": layout.radius}
             viewer = self.identity(db, token)
+            phase = layout.phase(datetime.now(timezone.utc))
+            if viewer is None:
+                return {"event": layout.event, "phase": phase, "map": floor, "tables": [], "participants": [], "me": None}
             people = []
             occupants = {}
             me = None
@@ -281,14 +288,13 @@ class Seating:
             """):
                 person = {"id": row["id"], "name": row["public_name"] or self.participant_name(row["id"]),
                           "seat_id": row["seat_id"]}
-                if viewer is not None:
-                    profile, visible = self.profile_data(row)
-                    summary = {key: profile[key] for key in ("bio", "roles") if profile.get(key)} if visible else {}
-                    people.append({**person, "profile": summary} if summary else person)
+                profile, visible = self.profile_data(row)
+                summary = {key: profile[key] for key in ("bio", "roles") if profile.get(key)} if visible else {}
+                people.append({**person, "profile": summary} if summary else person)
                 if person["id"] == viewer:
                     me = person
                 if person["seat_id"]:
-                    occupants[person["seat_id"]] = person if viewer is not None else None
+                    occupants[person["seat_id"]] = person
 
         tables = []
         for table in layout.tables:
@@ -299,8 +305,7 @@ class Seating:
                     status = "mine" if me and me["seat_id"] == seat["id"] else "occupied"
                 seats.append({**seat, "status": status, "occupant": occupants.get(seat["id"])})
             tables.append({**table, "seats": seats})
-        now = datetime.now(timezone.utc)
-        return {"event": layout.event, "phase": layout.phase(now), "map": floor, "tables": tables, "participants": people, "me": me}
+        return {"event": layout.event, "phase": phase, "map": floor, "tables": tables, "participants": people, "me": me}
 
     def change_seat(self, token, target, expected):
         with closing(self.connect()) as db, db:
@@ -398,6 +403,8 @@ class Seating:
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             self.require_admin(db, token)
+            if self.settings(db).get("revision") != settings.get("revision"):
+                raise RequestError(HTTPStatus.CONFLICT, "场地已在其他页面更新，请重新加载已保存的设置。")
             try:
                 layout = Venue(settings)
                 layout.check_reservations(db)
@@ -406,12 +413,30 @@ class Seating:
                 raise RequestError(HTTPStatus.BAD_REQUEST, str(error)) from None
             except (AttributeError, KeyError, TypeError):
                 raise RequestError(HTTPStatus.BAD_REQUEST, "场地配置格式不正确。") from None
-            db.execute("UPDATE venue_map_settings SET settings = ? WHERE id = 1", (json.dumps(layout.settings()),))
+            updated = {**layout.settings(), "revision": secrets.token_hex(8)}
+            db.execute("UPDATE venue_map_settings SET settings = ? WHERE id = 1", (json.dumps(updated),))
             if image is not None:
                 db.execute("""
                     INSERT INTO venue_image VALUES (1, ?, ?)
                     ON CONFLICT (id) DO UPDATE SET revision = excluded.revision, png = excluded.png
                 """, (secrets.token_hex(8), image))
+
+    def admin_save_profile(self, token, data):
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            self.require_admin(db, token)
+            participant_id = data.get("participant_id")
+            if set(data) != {"participant_id", "profile", "public_name"} or type(participant_id) is not int or not 0 < participant_id < 2**63:
+                raise RequestError(HTTPStatus.BAD_REQUEST, "请选择参会者并检查档案格式。")
+            row = db.execute("""
+                SELECT participants.id, public_name, details, visible
+                FROM participants LEFT JOIN profiles ON participants.id = profiles.participant_id
+                WHERE participants.id = ?
+            """, (participant_id,)).fetchone()
+            if row is None:
+                raise RequestError(HTTPStatus.NOT_FOUND, "没有找到这位参会者。")
+            _, visible = self.profile_data(row)
+            self.write_profile(db, participant_id, data, visible)
 
     def save_registration(self, token, data):
         with closing(self.connect()) as db, db:
@@ -578,6 +603,8 @@ class Handler(BaseHTTPRequestHandler):
             seating.update_event(token, data)
         elif path == "/api/admin/registration":
             seating.save_registration(token, data)
+        elif path == "/api/admin/profile":
+            seating.admin_save_profile(token, data)
         elif path == "/api/admin/release":
             seating.release_reservation(token, data.get("participant_id"), data.get("seat_id"))
         else:

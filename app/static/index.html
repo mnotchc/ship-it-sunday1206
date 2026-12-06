@@ -42,7 +42,7 @@
               <div id="tables" class="map-markers"></div>
             </div>
           </div>
-          <ul class="legend" aria-label="座位图例">
+          <ul id="seat-legend" class="legend" aria-label="座位图例" hidden>
             <li><span class="seat free">1</span>空座</li>
             <li><span class="seat occupied">●</span>已预约</li>
             <li><span class="seat mine">✓</span>我的座位</li>
@@ -62,7 +62,7 @@
           <p id="my-seat" class="my-seat" hidden></p>
           <button type="button" id="release" class="secondary" hidden>取消预约</button>
           <form id="login" hidden>
-            <p class="muted">使用报名时填写的姓名和邮箱登录。</p>
+            <p class="muted">用报名姓名和邮箱登录后，即可查看座位和参会者。</p>
             <label for="name">报名姓名</label>
             <input id="name" name="name" maxlength="80" required autocomplete="name">
             <label for="email">报名邮箱</label>

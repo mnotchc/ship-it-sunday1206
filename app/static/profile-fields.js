@@ -38,5 +38,68 @@ const SeatingProfile = (() => {
     return wrapper;
   }
 
-  return { element, fields, render };
+  function input(label, name, multiline, limit, value = "") {
+    const wrapper = element("label", label);
+    const control = element(multiline ? "textarea" : "input");
+    control.name = name;
+    control.maxLength = limit;
+    control.value = value;
+    if (multiline) control.rows = 2;
+    wrapper.append(control);
+    return wrapper;
+  }
+
+  class Editor {
+    constructor(form) {
+      this.form = form;
+      this.inputs = form.querySelector("[data-profile-inputs]");
+      this.intents = form.querySelector("[data-profile-intents]");
+      this.add = form.querySelector("[data-add-intent]");
+      this.add.addEventListener("click", () => this.addIntent().querySelector("input").focus());
+    }
+
+    updateIntentButton() { this.add.disabled = this.intents.children.length >= 6; }
+
+    addIntent(intent = {}) {
+      const row = element("fieldset", "", "table-settings intent-editor");
+      const remove = element("button", "移除此项", "quiet");
+      remove.type = "button";
+      remove.addEventListener("click", () => {
+        row.remove();
+        this.updateIntentButton();
+      });
+      row.append(element("legend", "活动诉求"), input("诉求标题", "intent_title", false, 60, intent.title),
+        input("具体想聊或完成什么", "intent_detail", true, 600, intent.detail), remove);
+      this.intents.append(row);
+      this.updateIntentButton();
+      return row;
+    }
+
+    show(profile) {
+      this.inputs.replaceChildren();
+      for (const [key, label, kind] of fields) {
+        const value = kind === "list" ? profile[key]?.join("、") : profile[key];
+        const control = input(label, key, kind === "text", kind === "list" ? 750 : 600, value);
+        if (kind === "list") control.querySelector("input").placeholder = "用顿号或逗号分隔";
+        this.inputs.append(control);
+      }
+      this.intents.replaceChildren();
+      for (const intent of profile.intents ?? []) this.addIntent(intent);
+      this.updateIntentButton();
+    }
+
+    read() {
+      const values = new FormData(this.form);
+      const profile = {};
+      for (const [key, , kind] of fields) {
+        const value = values.get(key).trim();
+        profile[key] = kind === "list" ? value.split(/[、，,]/).map((item) => item.trim()).filter(Boolean) : value;
+      }
+      const details = values.getAll("intent_detail");
+      profile.intents = values.getAll("intent_title").map((title, index) => ({ title, detail: details[index] }));
+      return profile;
+    }
+  }
+
+  return { render, Editor };
 })();

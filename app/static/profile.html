@@ -19,15 +19,19 @@
       <div class="card-heading"><h1 id="profile-title"></h1><a id="profile-seat" class="secondary" hidden></a></div>
       <div id="profile-public" hidden></div>
       <form id="profile-form" class="settings-form" hidden>
+        <p id="profile-guide" class="profile-guide" hidden>补充你的角色、个人简介和本场诉求，方便同桌提前了解你。</p>
         <p id="profile-registration" class="muted"></p>
         <label>公开昵称 <input name="public_name" maxlength="80" autocomplete="nickname" placeholder="留空时显示参会编号"></label>
         <label class="check-label"><input name="visible" type="checkbox">允许其他已登录参会者查看我的详细资料</label>
         <p class="muted">报名姓名和邮箱仅本人和主办方可查看。主办方可查看你保存的资料。</p>
-        <div id="profile-inputs" class="settings-grid"></div>
+        <div id="profile-inputs" class="settings-grid" data-profile-inputs></div>
         <h2>本场活动诉求</h2>
-        <div id="profile-intents-edit" class="settings-form"></div>
-        <button class="secondary" id="add-intent" type="button">添加活动诉求</button>
-        <button class="primary" type="submit">保存资料</button>
+        <div id="profile-intents-edit" class="settings-form" data-profile-intents></div>
+        <button class="secondary" id="add-intent" type="button" data-add-intent>添加活动诉求</button>
+        <div class="profile-actions">
+          <button class="primary" type="submit">保存资料</button>
+          <a id="profile-skip" class="quiet" href="/" hidden>跳过，去选座</a>
+        </div>
       </form>
     </section>
   </main>

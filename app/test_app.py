@@ -76,7 +76,7 @@ class SeatingTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(guest["participants"], [])
         self.assertIsNone(guest["me"])
-        self.assertIsNone(guest["tables"][0]["seats"][1]["occupant"])
+        self.assertEqual(guest["tables"], [])
         self.assertEqual(self.change("", "T1-1")[0], 401)
         self.assertEqual(self.request("/api/login", {"name": "陌生人", "email": "p1@example.com"})[0], 401)
         cookie, = self.logins(1)
@@ -95,7 +95,6 @@ class SeatingTest(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertTrue(page["profile"]["seat_preferences"])
             self.assertTrue(all(intent["detail"] for intent in page["profile"]["intents"]))
-        self.assertNotIn("profile", guest["tables"][0]["seats"][1])
         self.assertEqual(self.request("/api/admin/state", cookie=cookie)[0], 401)
         self.assertEqual(self.request("/api/logout", {}, cookie)[0], 200)
         self.assertEqual(self.change(cookie, "T1-1")[0], 401)
@@ -130,6 +129,23 @@ class SeatingTest(unittest.TestCase):
         self.assertEqual(self.request("/api/profile", data, owner)[0], 200)
         self.assertEqual(self.request(path, cookie=other)[1]["profile"], {})
 
+    def test_admin_can_edit_profile_and_preserves_the_owners_privacy(self):
+        owner, other = self.logins(2)
+        page = self.request("/api/profile", cookie=owner)[1]
+        edit = {"participant_id": page["id"], "public_name": "新昵称", "profile": {
+            "bio": "介绍门店运营工具。", "roles": ["运营"], "interests": ["产品设计"],
+            "intents": [{"title": "找同桌", "detail": "希望交流小店运营。"}],
+        }}
+        self.assertEqual(self.request("/api/admin/profile", edit, other)[0], 401)
+        self.assertEqual(self.request("/api/admin/profile", edit, self.admin_cookie())[0], 200)
+        _, owned, _ = self.request("/api/profile", cookie=owner)
+        self.assertEqual(owned["profile"]["bio"], edit["profile"]["bio"])
+        self.assertEqual(owned["profile"]["intents"], edit["profile"]["intents"])
+        self.assertFalse(owned["visible"])
+        _, public, _ = self.request(f'/api/profile/{page["id"]}', cookie=other)
+        self.assertEqual(public["display_name"], edit["public_name"])
+        self.assertEqual(public["profile"], {})
+
     def test_simultaneous_move_keeps_losers_seat(self):
         first, second = self.logins(2)
         self.assertEqual(self.change(first, "T1-1")[0], 200)
@@ -161,7 +177,9 @@ class SeatingTest(unittest.TestCase):
         admin = self.admin_cookie()
         settings = self.request("/api/admin/state", cookie=admin)[1]["settings"]
         settings["protection_ends_at"] = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
-        self.assertEqual(self.request("/api/admin/event", settings, admin)[0], 200)
+        status, saved, _ = self.request("/api/admin/event", settings, admin)
+        self.assertEqual(status, 200)
+        settings = saved["settings"]
         _, state, _ = self.request("/api/state", cookie=cookie)
         self.assertEqual(state["phase"], "open")
         self.assertEqual(state["me"]["seat_id"], "T1-3")
@@ -182,7 +200,7 @@ class SeatingTest(unittest.TestCase):
         self.assertEqual(self.request("/api/admin/registration", registration)[0], 401)
         self.assertEqual(self.request("/api/admin/registration", registration, admin)[0], 200)
         self.assertEqual(self.request("/api/login", {"name": "冒用姓名", "email": "a@example.com"})[0], 401)
-        status, state, _ = self.request("/api/login", {"name": " 报名姓名 ", "email": "A@EXAMPLE.COM"})
+        status, state, login_cookie = self.request("/api/login", {"name": " 报名姓名 ", "email": "A@EXAMPLE.COM"})
         self.assertEqual(status, 200)
         self.assertEqual(state["me"]["seat_id"], "T1-2")
         self.assertEqual(state["me"]["name"], "小岑")
@@ -193,7 +211,7 @@ class SeatingTest(unittest.TestCase):
         self.assertEqual(self.request("/api/admin/release", {"participant_id": person["id"], "seat_id": "T1-2"}, admin)[0], 200)
         settings["rules"] = "请从会场入口进入。"
         self.assertEqual(self.request("/api/admin/event", settings, admin)[0], 200)
-        state = self.request("/api/state")[1]
+        state = self.request("/api/state", cookie=login_cookie.split(";", 1)[0])[1]
         self.assertEqual(state["tables"][0]["seats"][1]["status"], "blocked")
         self.assertEqual(state["event"]["rules"], settings["rules"])
 
@@ -201,21 +219,23 @@ class SeatingTest(unittest.TestCase):
         admin = self.admin_cookie()
         settings = self.request("/api/admin/state", cookie=admin)[1]["settings"]
         self.assertEqual(settings["image_url"], "/venue-default.png")
+        self.assertTrue(all(len(table["seats"]) == 4 for table in settings["tables"]))
         settings["tables"][0]["seats"][1].update(x=0.12, y=0.45)
-        settings["tables"][6]["seats"].append({"number": 1, "x": 0.72, "y": 0.39})
+        settings["tables"][6]["seats"].append({"number": 5, "x": 0.72, "y": 0.39})
         settings["radius"] = 0.023
         self.assertEqual(self.request("/api/admin/event", {**settings, "image": "invalid"}, admin)[0], 400)
         image = (ROOT / "static" / "venue-default.png").read_bytes()
         settings["image"] = base64.b64encode(image).decode("ascii")
         self.assertEqual(self.request("/api/admin/event", settings, admin)[0], 200)
-        state = self.request("/api/state")[1]
+        self.assertEqual(self.request("/api/admin/event", settings, admin)[0], 409)
+        cookie, = self.logins(1)
+        state = self.request("/api/state", cookie=cookie)[1]
         occupied = state["tables"][0]["seats"][1]
         self.assertEqual((occupied["id"], occupied["x"], occupied["y"], occupied["status"]), ("T1-2", 0.12, 0.45, "occupied"))
         self.assertEqual(state["map"]["radius"], 0.023)
         self.assertTrue(state["map"]["image_url"].startswith("/venue-map?v="))
         self.assertEqual(self.request(state["map"]["image_url"])[1], image)
-        cookie, = self.logins(1)
-        self.assertEqual(self.change(cookie, "T7-1")[0], 200)
+        self.assertEqual(self.change(cookie, "T7-5")[0], 200)
 
 
 class ExistingDatabaseTest(unittest.TestCase):
@@ -236,7 +256,11 @@ class ExistingDatabaseTest(unittest.TestCase):
                 db.commit()
             finally:
                 db.close()
-            state = Seating(config, database).snapshot("")
+            app = Seating(config, database)
+            app.set_admin("organizer", "a-test-only-password")
+            admin = app.admin_login("organizer", "a-test-only-password")
+            app.save_registration(admin, {"name": "Grid test", "email": "grid@example.com"})
+            state = app.snapshot(app.login("Grid test", "grid@example.com"))
             self.assertEqual(state["event"]["name"], legacy["name"])
             self.assertEqual(len(state["tables"]), 12)
             self.assertEqual(state["tables"][0]["seats"][1]["status"], "occupied")

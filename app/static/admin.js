@@ -4,10 +4,17 @@ const byId = (id) => document.getElementById(id);
 const loginForm = byId("admin-login");
 const eventForm = byId("event-form");
 const registrationForm = byId("registration-form");
-const venueEditor = new VenueEditor(byId("venue-editor"), notice);
+const venueEditor = new VenueEditor(byId("venue-editor"), notice, queueEventSave);
+const profileDialog = byId("admin-profile-dialog");
+const profileForm = byId("admin-profile-form");
+const profileEditor = new SeatingProfile.Editor(profileForm);
 const times = ["opens_at", "starts_at", "protection_ends_at"];
 let current;
 let busy = false;
+let eventRevision;
+let savingEvent = false;
+let pendingEvent = false;
+let editingParticipant;
 
 function notice(message, error = false) {
   const box = byId("admin-notice");
@@ -33,6 +40,8 @@ async function api(action, data) {
 
 function displayLogin() {
   current = undefined;
+  pendingEvent = false;
+  if (profileDialog.open) profileDialog.close();
   registrationForm.reset();
   byId("admin-workspace").hidden = true;
   byId("admin-logout").hidden = true;
@@ -54,15 +63,18 @@ function action(label, run, className = "secondary") {
 }
 
 function showSettings(settings) {
+  eventRevision = settings.revision;
   for (const key of ["name", "venue", "timezone", "description", "rules"]) {
     eventForm.elements.namedItem(key).value = settings[key];
   }
   for (const key of times) eventForm.elements.namedItem(key).value = settings[key].slice(0, 16);
   eventForm.elements.namedItem("offset").value = settings.opens_at.slice(-6);
   venueEditor.configure(settings);
+  eventStatus("更改后自动保存");
 }
 
 function showPeople() {
+  venueEditor.showReservations(current.participants);
   const picker = byId("registration-person");
   const selected = picker.value;
   picker.replaceChildren(new Option("添加报名记录", ""));
@@ -80,9 +92,10 @@ function showPeople() {
     const table = current.settings.tables.find((item) => item.id === tableId);
     const seat = table ? `${String(table.number).padStart(2, "0")} 桌 · ${number} 号座` : "未选座";
     info.append(box("strong", display), box("span", `${person.email || "未关联报名"} · ${seat}`));
-    row.append(info);
+    const actions = box("div", "", "roster-actions");
+    actions.append(action("编辑档案", () => editProfile(person, display), "secondary seat-action"));
     if (person.seat_id) {
-      row.append(action("释放座位", () => {
+      actions.append(action("释放座位", () => {
         if (confirm(`确认释放 ${display} 的预约（${seat}）？`)) {
           run(async () => {
             current = await api("release", { participant_id: person.id, seat_id: person.seat_id });
@@ -91,6 +104,7 @@ function showPeople() {
         }
       }, "secondary seat-action"));
     }
+    row.append(info, actions);
     const details = box("details", "", "participant-profile");
     const summary = box("summary", "查看完整档案");
     summary.setAttribute("aria-label", `查看${display}的完整档案`);
@@ -106,6 +120,18 @@ function showPeople() {
     list.append(item);
   }
   picker.value = selected;
+}
+
+function editProfile(person, display) {
+  editingParticipant = person.id;
+  byId("admin-profile-title").textContent = `编辑${display}的档案`;
+  byId("admin-profile-visibility").textContent = person.visible
+    ? "详细资料当前已向活动内参会者公开。" : "详细资料当前仅本人和主办方可见。";
+  byId("admin-profile-error").hidden = true;
+  profileForm.elements.namedItem("public_name").value = person.public_name ?? "";
+  profileEditor.show(person.profile);
+  profileDialog.showModal();
+  profileDialog.scrollTop = 0;
 }
 
 function showWorkspace(state) {
@@ -142,26 +168,95 @@ byId("admin-logout").addEventListener("click", () => run(async () => {
   displayLogin();
 }, "已退出后台。"));
 
-eventForm.addEventListener("submit", (event) => {
-  event.preventDefault();
+function eventStatus(message, error = false, retry = false) {
+  const status = byId("event-save-status");
+  status.textContent = message;
+  status.classList.toggle("error", error);
+  byId("event-retry").hidden = !retry;
+  byId("event-reload").hidden = !error;
+}
+
+function readEvent() {
+  if (!eventForm.checkValidity()) throw Object.assign(new Error("请检查活动名称、时间和时区后重试。"), { status: 400 });
   const fields = Object.fromEntries(new FormData(eventForm));
   const { offset, ...settings } = fields;
   try {
     new Intl.DateTimeFormat("zh-CN", { timeZone: settings.timezone });
   } catch {
-    notice("活动时区无效，请填写 Asia/Shanghai 这类时区名称。", true);
-    return;
+    throw Object.assign(new Error("活动时区无效，请填写 Asia/Shanghai 这类时区名称。"), { status: 400 });
   }
   for (const key of times) settings[key] += `:00${offset}`;
-  run(async () => {
-    const layout = await venueEditor.values().catch((error) => {
-      error.status = 400;
-      throw error;
-    });
-    current = await api("event", { ...settings, ...layout });
-    showSettings(current.settings);
+  return settings;
+}
+
+async function queueEventSave() {
+  if (!current) return;
+  pendingEvent = true;
+  if (savingEvent) return;
+  savingEvent = true;
+  byId("admin-logout").disabled = true;
+  eventStatus("保存中…");
+  try {
+    while (pendingEvent) {
+      pendingEvent = false;
+      const settings = readEvent();
+      const { values, file } = await venueEditor.values().catch((error) => {
+        error.status = 400;
+        throw error;
+      });
+      const saved = await api("event", { ...settings, ...values, revision: eventRevision });
+      eventRevision = saved.settings.revision;
+      venueEditor.imageSaved(file, saved.settings.image_url);
+      venueEditor.showReservations(saved.participants);
+    }
+    eventStatus("已自动保存");
+  } catch (error) {
+    pendingEvent = false;
+    if (error.status === 401) displayLogin();
+    else eventStatus(error.status ? error.message : "自动保存失败，请检查网络后重试。", true, error.status !== 409);
+  } finally {
+    savingEvent = false;
+    byId("admin-logout").disabled = false;
+  }
+}
+
+eventForm.addEventListener("submit", (event) => { event.preventDefault(); queueEventSave(); });
+eventForm.addEventListener("change", (event) => {
+  if (!event.target.closest("#venue-editor")) queueEventSave();
+});
+byId("event-retry").addEventListener("click", queueEventSave);
+byId("event-reload").addEventListener("click", () => run(async () => {
+  if (!savingEvent) showWorkspace(await api("state"));
+}, "已重新加载活动与场地。"));
+
+byId("admin-profile-cancel").addEventListener("click", () => profileDialog.close());
+profileDialog.addEventListener("cancel", (event) => {
+  if (profileForm.querySelector("button[type=submit]").disabled) event.preventDefault();
+});
+profileForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const submit = profileForm.querySelector("button[type=submit]");
+  if (submit.disabled) return;
+  const cancel = byId("admin-profile-cancel");
+  const errorBox = byId("admin-profile-error");
+  errorBox.hidden = true;
+  submit.disabled = cancel.disabled = true;
+  try {
+    current = await api("profile", { participant_id: editingParticipant,
+      public_name: profileForm.elements.namedItem("public_name").value, profile: profileEditor.read() });
+    profileDialog.close();
     showPeople();
-  }, "活动与场地已保存。");
+    notice("参会者档案已保存。");
+  } catch (error) {
+    if (error.status === 401) displayLogin();
+    else {
+      errorBox.textContent = error.status ? error.message : "档案暂时无法保存，请重试。";
+      errorBox.hidden = false;
+      errorBox.scrollIntoView({ block: "nearest" });
+    }
+  } finally {
+    submit.disabled = cancel.disabled = false;
+  }
 });
 
 byId("registration-person").addEventListener("change", (event) => {

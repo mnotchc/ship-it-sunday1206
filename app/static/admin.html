@@ -46,6 +46,11 @@
                 <button class="quiet" data-zoom="in" aria-label="放大编辑地图" type="button">+</button>
               </div>
             </div>
+            <div class="autosave-bar">
+              <p id="event-save-status" class="muted" role="status">更改后自动保存</p>
+              <button id="event-retry" class="quiet" type="button" hidden>重试</button>
+              <button id="event-reload" class="quiet" type="button" hidden>重新加载已保存的设置</button>
+            </div>
             <div class="map-scroll" tabindex="0" aria-label="可编辑会场地图">
               <div class="map-canvas" id="editor-canvas">
                 <img class="map-image" id="editor-image" alt="会场底图预览" draggable="false">
@@ -61,20 +66,16 @@
             <div class="editor-modes" aria-label="编辑模式">
               <button class="secondary" id="editor-add-seat" type="button" aria-pressed="false">添加座位</button>
               <button class="secondary" id="editor-drag" type="button" aria-pressed="true">拖动位置</button>
+              <button class="secondary" id="editor-remove" type="button" aria-pressed="false">移除</button>
             </div>
             <label>统一点击半径 <output id="editor-radius-value" for="editor-radius"></output>
               <input id="editor-radius" type="range" min="0.6" max="5" step="0.1" value="1.4">
             </label>
             <label>当前座位 <select id="editor-seat"></select></label>
             <label class="check-label"><input id="editor-reserved" type="checkbox"> 设为保留座</label>
-            <div class="editor-modes">
-              <button class="quiet" id="editor-remove-seat" type="button">移除座位</button>
-              <button class="quiet" id="editor-remove-table" type="button">移除桌子</button>
-            </div>
           </div>
         </section>
         <div class="admin-actions">
-          <button class="primary" type="submit">保存活动与场地</button>
           <a href="/" target="_blank" rel="noopener">查看场地地图</a>
         </div>
       </form>
@@ -93,5 +94,21 @@
       </section>
     </section>
   </main>
+  <dialog id="admin-profile-dialog" aria-labelledby="admin-profile-title">
+    <form id="admin-profile-form" class="settings-form">
+      <h2 id="admin-profile-title">编辑参会者档案</h2>
+      <p class="muted" id="admin-profile-visibility"></p>
+      <p class="notice error" id="admin-profile-error" role="status" hidden></p>
+      <label>公开昵称 <input name="public_name" maxlength="80"></label>
+      <div class="settings-grid" data-profile-inputs></div>
+      <h2>本场活动诉求</h2>
+      <div class="settings-form" data-profile-intents></div>
+      <button type="button" class="secondary" data-add-intent>添加活动诉求</button>
+      <div class="dialog-actions">
+        <button type="button" class="secondary" id="admin-profile-cancel">取消</button>
+        <button type="submit" class="primary">保存档案</button>
+      </div>
+    </form>
+  </dialog>
 </body>
 </html>

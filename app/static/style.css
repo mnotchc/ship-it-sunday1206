@@ -132,9 +132,14 @@ dialog::backdrop { background: #19291da0; }
 .map-editor-tools .check-label { display: flex; align-items: center; }
 .map-editor-tools button[aria-pressed="true"] { background: var(--green-light); border-color: var(--green); }
 .editor-modes { display: flex; flex-wrap: wrap; gap: 5px; }
+.autosave-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin-bottom: 7px; font-size: .82rem; }
+#event-save-status.error { color: var(--error); }
 #editor-canvas[data-mode="drag"] .map-marker { cursor: grab; touch-action: none; }
 #editor-canvas[data-mode="drag"] .map-marker:active { cursor: grabbing; }
 #editor-canvas:is([data-mode="table"], [data-mode="seat"]) { cursor: crosshair; }
+#editor-canvas[data-mode="remove"] .map-marker:hover { outline: 2px solid var(--error); outline-offset: 2px; }
+.roster-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: 5px; }
+#admin-profile-dialog { width: min(720px, calc(100% - 28px)); max-height: calc(100% - 28px); overflow: auto; }
 .profile-main { max-width: 880px; }
 .profile-main h1 { font-size: clamp(1.42rem, 3vw, 2rem); }
 .profile-main .check-label { display: flex; align-items: center; }
@@ -142,6 +147,9 @@ dialog::backdrop { background: #19291da0; }
 .profile-main .settings-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 #profile-inputs label:first-child { grid-column: 1 / -1; }
 .intent-editor label + label { margin-top: 9px; }
+.profile-guide { padding: 9px 11px; border-radius: 6px; color: var(--green-dark); background: var(--green-light); }
+.profile-actions { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+#profile-skip { position: fixed; z-index: 3; right: max(15px, env(safe-area-inset-right)); bottom: max(15px, env(safe-area-inset-bottom)); background: var(--surface); border: 1px solid var(--line); }
 
 @media (max-width: 720px) {
   .workspace { grid-template-columns: 1fr; }

@@ -349,6 +349,10 @@ function render() {
   const me = state.me;
   const location = findSeat(me?.seat_id);
   byId("login").hidden = Boolean(me);
+  byId("people-tab").hidden = !me;
+  byId("free-count").hidden = !me;
+  byId("seat-legend").hidden = !me;
+  if (!me) showView(false);
   byId("profile-link").hidden = !me;
   byId("logout").hidden = !me;
   byId("my-name").hidden = !me;
@@ -380,7 +384,8 @@ byId("login").addEventListener("submit", async (event) => {
   const submit = event.currentTarget.querySelector("button[type=submit]");
   submit.disabled = true;
   if (await mutate("/api/login", { name: byId("name").value, email: byId("email").value }, "已进入活动。")) {
-    byId("login").reset();
+    window.location.assign("/profile?welcome=1");
+    return;
   }
   submit.disabled = false;
 });
