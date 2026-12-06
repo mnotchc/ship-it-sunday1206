@@ -144,18 +144,29 @@ function contributeLink(next) {
   return '/contribute' + (next ? '?next=' + escape(encodeURIComponent(next)) : '');
 }
 
-function unlockPanel(min, next, description = '') {
+function unlockCount({ postCount, extraPosts, commentCount }) {
+  if (!postCount) return '';
+  return '发布后可浏览全部 <strong>' + postCount + ' 条帖子</strong>' +
+    (commentCount ? '和 ' + commentCount + ' 条公开评论' : '') +
+    (extraPosts ? '，其中 <strong>' + extraPosts + ' 条帖子</strong>在预览之外' : '') + '。';
+}
+
+function unlockPanel(unlock, next, description = '') {
+  const count = unlockCount(unlock);
   return '<section id="unlock" class="panel unlock-panel"><h2>用一个想法，交换更多灵感</h2>' +
     (description ? '<p>' + description + '</p>' : '') +
-    '<p>分享至少' + min + '字，即可解锁全部帖子、AI洞察和现场找人功能</p>' +
+    '<p>分享至少' + unlock.min + '字，即可解锁全部帖子、AI洞察和现场找人功能</p>' +
+    (count ? '<p>' + count + '</p>' : '') +
     '<a class="button" href="' + contributeLink(next) + '">写下我的第一条分享</a></section>';
 }
 
-export function unlockRequired(context, { min, next }) {
-  return page(context, '解锁广场', '<a class="back" href="/square">← 返回广场</a>' + unlockPanel(min, next));
+export function unlockRequired(context, { unlock, next }) {
+  return page(context, '解锁广场', '<a class="back" href="/square">← 返回广场</a>' + unlockPanel(unlock, next));
 }
 
-export function contribute(context, { min, fields, error, next }) {
+export function contribute(context, { unlock, fields, error, next }) {
+  const { min } = unlock;
+  const count = unlockCount(unlock);
   const action = contributeLink(next);
   const guideTitle = '不知道写什么？试试这些方向';
   const directions = '<ul>' +
@@ -177,6 +188,7 @@ export function contribute(context, { min, fields, error, next }) {
   return page(context, '首次分享',
     '<a class="back" href="' + back + '">← 返回预览</a>' +
     heading('用一个想法，交换更多灵感', '分享一段经历、一个疑问或一段开发进展。写满 ' + min + ' 字即可解锁。') +
+    (count ? '<p class="notice">' + count + '</p>' : '') +
     postForm({ ...fields, action, min, error, label: '发布并解锁', bodyHelp,
       bodyPlaceholder: '分享经历或想法，也可以发帖找队友、推广作品，或者为作品拉拉票。' }), '/square');
 }
@@ -213,7 +225,7 @@ export function square(context, { posts, search = '', pageNumber = 1, hasMore, p
   const guide = !search && pageNumber === 1 ? eventGuide(stage, extra) : '';
   if (preview) {
     return page(context, '广场预览', heading('现场广场 <span class="tag preview-label">预览模式</span>', escape(phase),
-      '<a class="button secondary" href="#unlock">解锁全部</a>') + guide + list + unlockPanel(preview.min) +
+      '<a class="button secondary" href="#unlock">解锁全部</a>') + guide + list + unlockPanel(preview) +
       '<form class="preview-logout" method="post" action="/logout"><button class="subtle">退出登录</button></form>', '/square');
   }
   return page(context, '广场', heading('现场广场', escape(phase),
@@ -261,15 +273,15 @@ function removeForm(action, label) {
     '吗？"><button class="subtle danger">' + label + '</button></form>';
 }
 
-export function postDetail(context, { post, comments, error, fields = {}, min }) {
+export function postDetail(context, { post, comments, error, fields = {}, unlock }) {
   const isAuthor = post.author_id === context.user.id;
-  const commentForm = min
-    ? unlockPanel(min, '/posts/' + post.id + '#comments', '解锁后即可发表评论。')
+  const commentForm = unlock
+    ? unlockPanel(unlock, '/posts/' + post.id + '#comments', '解锁后即可发表评论。')
     : '<form method="post" action="/posts/' + post.id + '/comments">' + notice(error) +
       '<label>写评论<textarea name="body" rows="3" required maxlength="1200">' + escape(fields.body) +
       '</textarea></label><button>发表评论</button></form>';
   return page(context, post.title || '帖子详情',
-    '<a class="back" href="/square">← 广场</a>' + (min ? '<span class="tag preview-label">预览模式</span>' : '') +
+    '<a class="back" href="/square">← 广场</a>' + (unlock ? '<span class="tag preview-label">预览模式</span>' : '') +
     '<article class="panel detail">' +
     '<div class="post-meta"><span>' + authorLabel(post) + '</span>' + siteAuthorBadge(context, post.author_id) + sourceLabel(post.source) +
     '<time>' + time(post.created_at) + '</time></div>' +

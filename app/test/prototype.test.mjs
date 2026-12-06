@@ -164,6 +164,7 @@ test('注册、解锁、帖子评论和找人权限', { timeout: 15_000 }, async
   assert.equal((await second('/posts/new', { title: '较新的现场分享', body: '晚一点也可以约聊。' })).status, 303);
   assert.equal((await register(visitor, '预览参赛者')).location, '/square');
   const previewSquare = (await visitor('/square?q=甲的首次分享&page=2')).body;
+  assert.match(previewSquare, /全部 <strong>4 条帖子<\/strong>和 1 条公开评论，其中 <strong>1 条帖子<\/strong>在预览之外/);
   assert.match(previewSquare, /preview-teaser/);
   assert.match(previewSquare, /甲的首次分享/);
   assert.ok(!previewSquare.includes(firstDraft));
@@ -177,6 +178,7 @@ test('注册、解锁、帖子评论和找人权限', { timeout: 15_000 }, async
   assert.doesNotMatch(previewDetail.body, /<textarea name="body"/);
   const unlock = '/contribute?next=' + encodeURIComponent(path + '#comments');
   assert.ok(previewDetail.body.includes('href="' + unlock + '"'));
+  assert.match((await visitor(unlock)).body, /class="notice">发布后可浏览全部 <strong>4 条帖子/);
   assert.equal((await visitor(path + '/comments', { body: '不可越过解锁' })).status, 403);
   for (const restricted of ['/people/1', '/insights']) {
     const blocked = await visitor(restricted);
@@ -364,6 +366,7 @@ test('独立后台登录、内容管理、备份和导出', { timeout: 18_000 },
   assert.equal((await operator('/admin/posts/1/hide', {})).status, 303);
   assert.equal((await participant('/posts/1')).status, 404);
   assert.equal((await previewer('/posts/1')).status, 403);
+  assert.match((await previewer('/square')).body, /全部 <strong>1 条帖子<\/strong>。/);
   assert.equal((await participant('/me', { location: '会场左侧' })).status, 303);
   const hiddenProfile = (await participant(authorLink)).body;
   assert.doesNotMatch(hiddenProfile, /会场左侧|第一条帖子/);

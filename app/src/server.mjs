@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { openStore, databasePath, eventSettings, guidanceStage, locationsOpen, postFields, visiblePost, registrationSettings,
   siteAuthorId } from './storage.mjs';
 import { insightWorker, loadInsights } from './insights.mjs';
+import { stats } from './management-data.mjs';
 import { createSession, dropSession, userFor, getToken, hashPassword, passwordMatches, sameOrigin, rateLimiter,
   normalizedUsername, usernameKey, validUsername } from './security.mjs';
 import { HttpError, redirect, send, readForm } from './http.mjs';
@@ -57,6 +58,12 @@ function seedPreview() {
 }
 
 const previewLimit = 3;
+
+function unlockInfo() {
+  const { participant_posts, seeds, participant_comments } = stats(store);
+  const postCount = participant_posts + seeds;
+  return { min, postCount, extraPosts: Math.max(0, postCount - previewLimit), commentCount: participant_comments };
+}
 
 function squarePreview() {
   return store.all('SELECT ' + postFields + ' FROM posts p LEFT JOIN users u ON p.author_id = u.id ' +
@@ -220,7 +227,7 @@ async function route(request, response, context) {
       return redirect(response, next || '/square');
     }
     return send(response, input?.error ? 422 : 200,
-      views.contribute(context, { min, fields: input, error: input?.error, next }));
+      views.contribute(context, { unlock: unlockInfo(), fields: input, error: input?.error, next }));
   }
 
   const event = eventSettings(store);
@@ -231,7 +238,7 @@ async function route(request, response, context) {
       const posts = squarePreview();
       return send(response, 200, views.square(context, {
         posts: posts.slice(0, previewLimit), phase: event.phase, stage,
-        preview: { min, teaser: posts[previewLimit] },
+        preview: { ...unlockInfo(), teaser: posts[previewLimit] },
       }));
     }
     const search = (url.searchParams.get('q') || '').trim().slice(0, 120);
@@ -251,10 +258,12 @@ async function route(request, response, context) {
     if (!post && path === '/posts/new') return redirect(response, '/contribute');
     if (!post && postMatch && !postMatch[2]) {
       const current = squarePreview().slice(0, previewLimit).find(({ id }) => id === Number(postMatch[1]));
-      if (current) return send(response, 200, views.postDetail(context, { post: current, comments: getComments(current.id), min }));
+      if (current) return send(response, 200, views.postDetail(context, {
+        post: current, comments: getComments(current.id), unlock: unlockInfo(),
+      }));
     }
     const next = postMatch?.[2] === 'comments' ? '/posts/' + postMatch[1] + '#comments' : safeNext(path);
-    return send(response, 403, views.unlockRequired(context, { min, next }));
+    return send(response, 403, views.unlockRequired(context, { unlock: unlockInfo(), next }));
   }
   if (path === '/posts/new') {
     const stage = guidanceStage(event);
