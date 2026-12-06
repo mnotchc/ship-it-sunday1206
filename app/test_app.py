@@ -432,6 +432,7 @@ class ExistingDatabaseTest(unittest.TestCase):
             old = Seating({**config, "demo_examples": []}, database)
             member = old.join_demo(None, "测试参会者", "test@example.com")
             member_id = old.profile_page(member)["id"]
+            second_member = old.join_demo(None, "另一位参会者", "second@example.com")
             old.set_admin("organizer", "a-test-only-password")
             admin = old.admin_login("organizer", "a-test-only-password")
 
@@ -444,13 +445,20 @@ class ExistingDatabaseTest(unittest.TestCase):
             page = upgraded.profile_page(member)
             self.assertEqual(page["display_name"], "测试参会者")
             self.assertEqual(page["profile"], {})
-            self.assertEqual(page["demo_profile_template"]["bio"], config["demo_profile_template"]["bio"])
+            first_tags = page["demo_profile_template"]
+            second_tags = upgraded.profile_page(second_member)["demo_profile_template"]
+            self.assertNotEqual(first_tags, second_tags)
+            self.assertEqual(set(first_tags), {"roles", "interests", "intents"})
+            self.assertIn(first_tags["roles"][0], config["demo_profile_tags"]["role"])
             self.assertNotIn("demo_profile_template", upgraded.profile_page(member, examples[0]["id"]))
-            prompt = upgraded.ai_seating_prompt(member)
-            self.assertTrue(prompt["uses_demo_profile"])
-            self.assertIn("虚构的路演示例资料", prompt["prompt"])
-            self.assertIn(page["demo_profile_template"]["bio"], prompt["prompt"])
-            self.assertTrue(all(example["name"] in prompt["prompt"] for example in config["demo_examples"]))
+            for account, tags in ((member, first_tags), (second_member, second_tags)):
+                prompt = upgraded.ai_seating_prompt(account)
+                self.assertTrue(prompt["uses_demo_profile"])
+                snapshot = prompt["prompt"].split("【选座数据快照】\n", 1)[1].split("\n【数据结束】", 1)[0]
+                context = json.loads(snapshot)
+                self.assertEqual(context["current_user"]["profile_source"], "虚构的路演示例资料")
+                self.assertEqual(context["current_user"]["profile"], tags)
+                self.assertTrue(all(example["name"] in prompt["prompt"] for example in config["demo_examples"]))
 
             upgraded.save_profile(member, {"public_name": "体验者", "visible": False,
                                            "profile": {"bio": "本人填写的资料"}})
@@ -458,13 +466,13 @@ class ExistingDatabaseTest(unittest.TestCase):
             prompt = upgraded.ai_seating_prompt(member)
             self.assertFalse(prompt["uses_demo_profile"])
             self.assertIn("本人填写的资料", prompt["prompt"])
-            self.assertNotIn(page["demo_profile_template"]["bio"], prompt["prompt"])
 
             upgraded.delete_participant(admin, examples[0]["id"])
             restarted = Seating(config, database)
             after = restarted.admin_snapshot(admin)["participants"]
             self.assertEqual(len(after), len(people) - 1)
             self.assertNotIn(examples[0]["public_name"], [p["public_name"] for p in after])
+            self.assertEqual(restarted.profile_page(second_member)["demo_profile_template"], second_tags)
 
 
 if __name__ == "__main__":

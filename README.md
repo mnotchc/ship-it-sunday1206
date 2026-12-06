@@ -27,6 +27,6 @@ python app/app.py serve
 
 初始配置见 [event.json](app/event.json)。后台保存的设置会进入数据库，并立即用于选座。可以通过 `--config` 和 `--db` 使用其他活动配置和独立数据库，这两个选项放在 `admin` 或 `serve` 之前。部署到 VPS 的操作见 [部署与回滚](docs/vps-deployment.md)。
 
-`demo_registration` 决定是否启用路演快速登录。启用时会补录配置中 `demo_examples` 的虚构档案，删除示例后重启也不会重新添加。空白体验账号会在资料页看到灰字模板，AI 选座也会使用标明来源的虚构模板。灰字不保存到档案。关闭路演模式后，参会者使用已录入的报名姓名和邮箱登录。
+`demo_registration` 决定是否启用路演快速登录。启用时会补录配置中 `demo_examples` 的虚构档案，删除示例后重启也不会重新添加。空白体验账号按参会编号组合 `demo_profile_tags` 中的短标签，资料页和 AI 选座共用这组标签。灰字只用于体验，保存本人资料后 AI 会使用本人资料。关闭路演模式后，参会者使用已录入的报名姓名和邮箱登录。
 
 运行 `python -B -m unittest discover -s app` 可以检查登录权限、预约冲突、换座与释放。

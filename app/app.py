@@ -23,7 +23,7 @@ from venue import Venue, required_text, upgrade_grid
 
 
 ROOT = Path(__file__).resolve().parent
-VERSION = "0.0.13"
+VERSION = "0.0.14"
 SESSION_SECONDS = 86400
 PNG_LIMIT = 5 * 1024 * 1024
 MAP_CACHE = "public, max-age=31536000, immutable"
@@ -78,8 +78,7 @@ class Seating:
     def __init__(self, config, database):
         self.database = database
         self.demo_registration = config.get("demo_registration") is True
-        template = config.get("demo_profile_template") if self.demo_registration else None
-        self.demo_profile_template = normalize_profile(template) if template else None
+        self.demo_profile_tags = config.get("demo_profile_tags", {}) if self.demo_registration else {}
         self.default_map = (ROOT / "static" / "venue-default.png").read_bytes()
         self.default_map_revision = map_revision(self.default_map)
         self.public_profiles = {(person["id"], person["name"]): person["public_profile"]
@@ -269,11 +268,19 @@ class Seating:
         return profile or {}, bool(profile)
 
     def demo_profile_for(self, db, participant_id, profile):
-        if self.demo_profile_template and not any(profile.values()) and db.execute(
+        if not self.demo_profile_tags or any(profile.values()) or not db.execute(
             "SELECT 1 FROM demo_registrations WHERE participant_id = ?", (participant_id,)
         ).fetchone():
-            return self.demo_profile_template
-        return None
+            return None
+        index = participant_id - 1
+        offset = 0
+        tags = {}
+        for field, choices in self.demo_profile_tags.items():
+            index, position = divmod(index, len(choices))
+            # Vary several tags for adjacent IDs while keeping the full combination stable per account.
+            offset = (position + offset) % len(choices)
+            tags[field] = choices[offset]
+        return {"roles": [tags["role"]], "interests": [tags["interest"]], "intents": [{"title": tags["intent"]}]}
 
     def profile_page(self, token, participant_id=None):
         with closing(self.connect()) as db, db:
