@@ -1,5 +1,6 @@
 {
   "id": "social-seating-demo",
+  "demo_registration": true,
   "name": "Ship it Sunday #016",
   "description": "查看会场里的桌子和空位，给自己选一个合适的位置。",
   "venue": "活动会场",

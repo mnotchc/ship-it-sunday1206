@@ -23,7 +23,7 @@ from venue import Venue, required_text, upgrade_grid
 
 
 ROOT = Path(__file__).resolve().parent
-VERSION = "0.0.10"
+VERSION = "0.0.11"
 SESSION_SECONDS = 86400
 PNG_LIMIT = 5 * 1024 * 1024
 MAP_CACHE = "public, max-age=31536000, immutable"
@@ -77,6 +77,7 @@ def decode_map_png(encoded):
 class Seating:
     def __init__(self, config, database):
         self.database = database
+        self.demo_registration = config.get("demo_registration") is True
         self.default_map = (ROOT / "static" / "venue-default.png").read_bytes()
         self.default_map_revision = map_revision(self.default_map)
         self.public_profiles = {(person["id"], person["name"]): person["public_profile"]
@@ -107,6 +108,11 @@ class Seating:
                     name TEXT NOT NULL,
                     name_key TEXT NOT NULL,
                     email TEXT NOT NULL UNIQUE
+                );
+                CREATE TABLE IF NOT EXISTS demo_registrations (
+                    participant_id INTEGER PRIMARY KEY REFERENCES participants(id),
+                    name TEXT NOT NULL,
+                    email TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS profiles (
                     participant_id INTEGER PRIMARY KEY REFERENCES participants(id),
@@ -191,6 +197,16 @@ class Seating:
                 raise RequestError(HTTPStatus.UNAUTHORIZED, "姓名和邮箱与报名记录不匹配，请向主办方确认。")
             return self.start_session(db, person["participant_id"])
 
+    def join_demo(self, token, name, email):
+        name, email = self.registration_fields(name, email)
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            if self.identity(db, token) is not None:
+                return token
+            person = db.execute("INSERT INTO participants (public_name) VALUES (?)", (name,)).lastrowid
+            db.execute("INSERT INTO demo_registrations VALUES (?, ?, ?)", (person, name, email))
+            return self.start_session(db, person)
+
     @staticmethod
     def start_session(db, subject, organizer=False):
         table = "admin_sessions" if organizer else "sessions"
@@ -227,8 +243,10 @@ class Seating:
                 raise RequestError(HTTPStatus.UNAUTHORIZED, "请先登录活动，再查看参会者主页。")
             target = viewer if participant_id is None else participant_id
             row = db.execute("""
-                SELECT participants.id, public_name, name, email, details, visible, seat_id
+                SELECT participants.id, public_name, COALESCE(registrations.name, demo_registrations.name) AS name,
+                    COALESCE(registrations.email, demo_registrations.email) AS email, details, visible, seat_id
                 FROM participants LEFT JOIN registrations ON participants.id = registrations.participant_id
+                LEFT JOIN demo_registrations ON participants.id = demo_registrations.participant_id
                 LEFT JOIN profiles ON participants.id = profiles.participant_id
                 LEFT JOIN reservations ON participants.id = reservations.participant_id
                 WHERE participants.id = ?
@@ -280,8 +298,9 @@ class Seating:
             floor = {"image_url": self.map_url(db), "radius": layout.radius}
             viewer = self.identity(db, token)
             phase = layout.phase(datetime.now(timezone.utc))
+            event_state = {"event": layout.event, "phase": phase, "map": floor, "demo_registration": self.demo_registration}
             if viewer is None:
-                return {"event": layout.event, "phase": phase, "map": floor, "tables": [], "participants": [], "me": None}
+                return {**event_state, "tables": [], "participants": [], "me": None}
             people = []
             occupants = {}
             me = None
@@ -310,14 +329,14 @@ class Seating:
                     status = "mine" if me and me["seat_id"] == seat["id"] else "occupied"
                 seats.append({**seat, "status": status, "occupant": occupants.get(seat["id"])})
             tables.append({**table, "seats": seats})
-        return {"event": layout.event, "phase": phase, "map": floor, "tables": tables, "participants": people, "me": me}
+        return {**event_state, "tables": tables, "participants": people, "me": me}
 
     def change_seat(self, token, target, expected):
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             person = self.identity(db, token)
             if person is None:
-                raise RequestError(HTTPStatus.UNAUTHORIZED, "请先用报名姓名和邮箱登录。")
+                raise RequestError(HTTPStatus.UNAUTHORIZED, "请先登录活动。")
             layout = Venue(self.settings(db))
             if layout.phase(datetime.now(timezone.utc)) == "closed":
                 raise RequestError(HTTPStatus.CONFLICT, "选座还未开放。")
@@ -390,8 +409,10 @@ class Seating:
             db.execute("BEGIN")
             username = self.require_admin(db, token)
             people = db.execute("""
-                SELECT participants.id, public_name, registrations.name, email, seat_id, details, visible
+                SELECT participants.id, public_name, COALESCE(registrations.name, demo_registrations.name) AS name,
+                    COALESCE(registrations.email, demo_registrations.email) AS email, seat_id, details, visible
                 FROM participants LEFT JOIN registrations ON participants.id = registrations.participant_id
+                LEFT JOIN demo_registrations ON participants.id = demo_registrations.participant_id
                 LEFT JOIN reservations ON participants.id = reservations.participant_id
                 LEFT JOIN profiles ON participants.id = profiles.participant_id
                 ORDER BY participants.id
@@ -458,6 +479,11 @@ class Seating:
                 "SELECT 1 FROM participants WHERE id = ?", (participant_id,)
             ).fetchone():
                 raise RequestError(HTTPStatus.BAD_REQUEST, "要关联的参会者不存在。")
+            db.execute("UPDATE participants SET public_name = ? WHERE id = ?", (public_name.strip() or None, participant_id))
+            demo = db.execute("UPDATE demo_registrations SET name = ?, email = ? WHERE participant_id = ?",
+                              (name, email, participant_id))
+            if demo.rowcount:
+                return
             existing = db.execute("SELECT participant_id FROM registrations WHERE email = ?", (email,)).fetchone()
             if existing and existing["participant_id"] != participant_id:
                 raise RequestError(HTTPStatus.CONFLICT, "这个报名邮箱已关联其他参会者。")
@@ -466,7 +492,6 @@ class Seating:
                 ON CONFLICT (participant_id) DO UPDATE SET name = excluded.name, name_key = excluded.name_key,
                     email = excluded.email
             """, (participant_id, name, name.casefold(), email))
-            db.execute("UPDATE participants SET public_name = ? WHERE id = ?", (public_name.strip() or None, participant_id))
             db.execute("DELETE FROM sessions WHERE participant_id = ?", (participant_id,))
 
     def release_reservation(self, token, participant_id, seat_id):
@@ -595,7 +620,11 @@ class Handler(BaseHTTPRequestHandler):
             token = self.token()
             cookie = None
             if path == "/api/login":
-                token = seating.login(data.get("name"), data.get("email"))
+                name, email = data.get("name"), data.get("email")
+                if seating.demo_registration:
+                    token = seating.join_demo(token, name, email)
+                else:
+                    token = seating.login(name, email)
                 cookie = self.session_cookie(token, SESSION_SECONDS)
             elif path == "/api/logout":
                 seating.logout(token)

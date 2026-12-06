@@ -68,10 +68,10 @@
           <p id="my-seat" class="my-seat" hidden></p>
           <button type="button" id="release" class="secondary" hidden>取消预约</button>
           <form id="login" hidden>
-            <p class="muted">用报名姓名和邮箱登录后，即可查看座位和参会者。</p>
-            <label for="name">报名姓名</label>
+            <p class="muted" id="login-description">用报名姓名和邮箱登录后，即可查看座位和参会者。</p>
+            <label for="name" id="login-name-label">报名姓名</label>
             <input id="name" name="name" maxlength="80" required autocomplete="name">
-            <label for="email">报名邮箱</label>
+            <label for="email" id="login-email-label">报名邮箱</label>
             <input id="email" name="email" type="email" maxlength="254" required autocomplete="email" spellcheck="false">
             <button class="primary" type="submit">登录选座</button>
           </form>

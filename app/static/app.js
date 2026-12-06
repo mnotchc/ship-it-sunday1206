@@ -8,6 +8,7 @@ const mapImage = byId("map-image");
 const statusLabels = { free: "空座", occupied: "已预约", mine: "我的座位", blocked: "保留座" };
 const statusIcons = { occupied: "●", mine: "✓", blocked: "×" };
 let state;
+let loginDefaults;
 let selection;
 let releaseSeat;
 let linkedSeat = new URLSearchParams(location.search).get("seat");
@@ -323,6 +324,34 @@ function renderPeople() {
   }
 }
 
+function renderLogin() {
+  const demo = state.demo_registration;
+  const name = byId("name");
+  const email = byId("email");
+  byId("login").hidden = Boolean(state.me);
+  if (state.me) {
+    loginDefaults = undefined;
+    return;
+  }
+  if (demo && !loginDefaults) {
+    const [surnameIndex, nameIndex, emailIndex] = crypto.getRandomValues(new Uint32Array(3));
+    const surnames = ["林", "陈", "周", "许", "苏", "宋", "沈", "陆", "方", "程"];
+    const names = ["小满", "予安", "知遥", "若宁", "青禾", "明川", "景行", "云舟", "舒然", "向晨"];
+    loginDefaults = { name: surnames[surnameIndex % surnames.length] + names[nameIndex % names.length],
+                      email: `guest-${emailIndex.toString(36)}@example.com` };
+  }
+  byId("login-description").textContent = demo
+    ? "可以直接用下面的姓名和邮箱登录，也可以自行填写。"
+    : "用报名姓名和邮箱登录后，即可查看座位和参会者。";
+  byId("login-name-label").textContent = demo ? "姓名（活动内显示）" : "报名姓名";
+  byId("login-email-label").textContent = demo ? "邮箱" : "报名邮箱";
+  name.placeholder = demo ? loginDefaults.name : "";
+  email.placeholder = demo ? loginDefaults.email : "";
+  name.required = email.required = !demo;
+  name.autocomplete = demo ? "off" : "name";
+  email.autocomplete = demo ? "off" : "email";
+}
+
 function render() {
   const event = state.event;
   let timeZone = event.timezone;
@@ -348,7 +377,7 @@ function render() {
   byId("workspace").hidden = false;
   const me = state.me;
   const location = findSeat(me?.seat_id);
-  byId("login").hidden = Boolean(me);
+  renderLogin();
   byId("people-tab").hidden = !me;
   byId("free-count").hidden = !me;
   byId("seat-legend").hidden = !me;
@@ -383,7 +412,9 @@ byId("login").addEventListener("submit", async (event) => {
   event.preventDefault();
   const submit = event.currentTarget.querySelector("button[type=submit]");
   submit.disabled = true;
-  if (await mutate("/api/login", { name: byId("name").value, email: byId("email").value }, "已进入活动。")) {
+  const name = byId("name").value.trim() || loginDefaults?.name || "";
+  const email = byId("email").value.trim() || loginDefaults?.email || "";
+  if (await mutate("/api/login", { name, email }, "已进入活动。")) {
     window.location.assign("/profile?welcome=1");
     return;
   }

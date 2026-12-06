@@ -18,6 +18,7 @@ class SeatingTest(unittest.TestCase):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         config = json.loads((ROOT / "event.json").read_text(encoding="utf-8"))
+        config["demo_registration"] = False
         now = datetime.now(timezone.utc)
         config["opens_at"] = (now - timedelta(hours=2)).isoformat()
         config["starts_at"] = (now - timedelta(minutes=15)).isoformat()
@@ -106,6 +107,30 @@ class SeatingTest(unittest.TestCase):
         self.assertEqual(signed_out["tables"], [])
         self.assertEqual(self.request("/api/profile", cookie=cookie)[0], 401)
         self.assertEqual(self.change(cookie, "T1-1")[0], 401)
+
+    def test_demo_login_creates_independent_participants_without_a_roster_match(self):
+        registered, = self.logins(1)
+        entry = {"name": "参会者 1", "email": "p1@example.com"}
+        roster_id = self.request("/api/profile", cookie=registered)[1]["id"]
+        self.seating.demo_registration = True
+        self.assertTrue(self.request("/api/state")[1]["demo_registration"])
+
+        status, first, first_cookie = self.request("/api/login", entry)
+        self.assertEqual(status, 200)
+        self.assertNotEqual(first["me"]["id"], roster_id)
+        status, second, second_cookie = self.request("/api/login", entry)
+        self.assertEqual(status, 200)
+        self.assertNotEqual(first["me"]["id"], second["me"]["id"])
+        self.assertEqual(second["me"]["name"], entry["name"])
+
+        cookie = second_cookie.split(";", 1)[0]
+        self.assertEqual(self.request("/api/login", entry, cookie)[1]["me"]["id"], second["me"]["id"])
+        self.assertEqual(self.request("/api/profile", cookie=cookie)[1]["email"], entry["email"])
+        self.assertNotIn(entry["email"], json.dumps(self.request("/api/state", cookie=first_cookie.split(";", 1)[0])[1]))
+
+        entry.update(participant_id=second["me"]["id"], public_name="体验者")
+        self.assertEqual(self.request("/api/admin/registration", entry, self.admin_cookie())[0], 200)
+        self.assertEqual(self.request("/api/profile", cookie=cookie)[1]["display_name"], "体验者")
 
     def test_owner_can_edit_profile_and_control_visibility(self):
         owner, other = self.logins(2)
