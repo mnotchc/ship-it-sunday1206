@@ -1,15 +1,18 @@
-每个新对话接手本项目时，先阅读 [系统设计](docs/system-design.md)。当前实现、行为约定和数据规则以系统设计为准。改动这些规则时，同步更新对应章节。
+# Social Seating
 
-首次接手项目时，再阅读 [PRD](hackathon_social_prd.md)、[赛事资料](Ship-it-Sunday1206赛事资料.md) 和 [README](README.md)。规划后续功能时，参考 [PRD 的开发范围及验收清单](hackathon_social_prd.md#14-开发范围及验收清单)。
+Social Seating 是面向线下活动参会者的自主选座工具。参会者可以查看场地和公开资料，预约或换座，也可以把选座 Context Prompt 复制给自己的 AI，再回到网站确认座位。
 
-`选题/` 内的文件较大，仅在用户明确要求时读取。
+## 项目入口
 
-应用代码在 `app/`。本地启动、配置和管理命令见 [README](README.md)，VPS 的应用和隧道操作见 [部署说明](docs/vps-deployment.md)。
+| 需要了解 | 维护位置 |
+| --- | --- |
+| 产品范围、开发顺序与验收 | [Social Seating MVP PRD](SocialSeating_MVP_PRD.md)，先看执行摘要，再按任务看实现约束和验收章节。 |
+| 赛事背景与会场参考 | [赛事资料](Ship-it-Sunday1206赛事资料.md)、[会场座位图](会场座位.png)。 |
+| 旧「相遇」项目 | [归档入口](archive/encounter/AGENTS.md)，需要查历史实现时再读。 |
 
-比赛产品的生产部署目录是 VPS `racknerd1` 上的 `/opt/ship-it-web`。
+## 开发与交付
 
-除非用户另有要求，新功能在本地完成并通过验证后，默认创建 Git 提交，再按下文流程部署到 VPS。
-
-所有部署到云端的网页和代码，必须先在本地编写并保留备份，再上传部署。更新比赛应用时，使用 [发布脚本](docs/vps-deployment.md#发布脚本)，按 [赛中更新与回滚](docs/vps-deployment.md#赛中更新与回滚) 保留临时隧道和持久数据。
-
-在 VPS 上部署或调整比赛应用前，先阅读 [比赛应用的安全部署](docs/vps-deployment.md#比赛应用的安全部署)。开启临时隧道、排查微信扫码或赛后关闭服务时，参照 [VPS 部署与更新说明](docs/vps-deployment.md)。
+- 先跑通同一场活动的选座与冲突处理，再按 PRD 补资料授权、Context Prompt、优先同桌和换座。座位状态以服务端事务为准，Context 只包含按规则可导出的资料。
+- MVP 的 AI 入口是复制 Prompt 到用户自己的 AI，网站侧负责生成有授权的上下文和处理用户确认后的选座操作。
+- 除非用户另有要求，新功能在本地完成并通过验证后，默认创建 Git 提交，再部署到 VPS。Social Seating 使用独立的应用目录和数据库。
+- 首版代码交付后，根据实际实现逐步补充 `README.md` 和 `docs/system-design.md`。
