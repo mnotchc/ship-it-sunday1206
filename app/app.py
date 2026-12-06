@@ -16,16 +16,17 @@ import sqlite3
 import struct
 import sys
 import time
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from profiles import normalize_profile, text as profile_text
 from venue import Venue, required_text, upgrade_grid
 
 
 ROOT = Path(__file__).resolve().parent
-VERSION = "0.0.8"
+VERSION = "0.0.9"
 SESSION_SECONDS = 86400
 PNG_LIMIT = 5 * 1024 * 1024
+MAP_CACHE = "public, max-age=31536000, immutable"
 STATIC_FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
@@ -37,7 +38,6 @@ STATIC_FILES = {
     "/profile-fields.js": ("profile-fields.js", "text/javascript; charset=utf-8"),
     "/venue-map.js": ("venue-map.js", "text/javascript; charset=utf-8"),
     "/venue-editor.js": ("venue-editor.js", "text/javascript; charset=utf-8"),
-    "/venue-default.png": ("venue-default.png", "image/png"),
 }
 PROFILE_PATH = re.compile(r"/profile/([1-9][0-9]{0,17})")
 
@@ -54,6 +54,10 @@ def digest(value):
 
 def password_hash(password, salt):
     return scrypt(password.encode("utf-8"), salt=salt, n=16384, r=8, p=1)
+
+
+def map_revision(content):
+    return sha256(content).hexdigest()[:24]
 
 
 def decode_map_png(encoded):
@@ -73,6 +77,8 @@ def decode_map_png(encoded):
 class Seating:
     def __init__(self, config, database):
         self.database = database
+        self.default_map = (ROOT / "static" / "venue-default.png").read_bytes()
+        self.default_map_revision = map_revision(self.default_map)
         self.public_profiles = {(person["id"], person["name"]): person["public_profile"]
                                 for person in config.get("participants", []) if "public_profile" in person}
         database.parent.mkdir(parents=True, exist_ok=True)
@@ -162,15 +168,14 @@ class Seating:
         row = db.execute("SELECT settings FROM venue_map_settings WHERE id = 1").fetchone()
         return json.loads(row["settings"]) if row else None
 
-    @staticmethod
-    def map_url(db):
+    def map_url(self, db):
         row = db.execute("SELECT revision FROM venue_image WHERE id = 1").fetchone()
-        return f'/venue-map?v={row["revision"]}' if row else "/venue-default.png"
+        return f'/venue-map?v={row["revision"]}' if row else f"/venue-default.png?v={self.default_map_revision}"
 
     def map_image(self):
         with closing(self.connect()) as db:
-            row = db.execute("SELECT png FROM venue_image WHERE id = 1").fetchone()
-            return row["png"] if row else (ROOT / "static" / "venue-default.png").read_bytes()
+            row = db.execute("SELECT png, revision FROM venue_image WHERE id = 1").fetchone()
+            return (row["png"], row["revision"]) if row else (self.default_map, self.default_map_revision)
 
     @staticmethod
     def participant_name(participant_id):
@@ -419,7 +424,7 @@ class Seating:
                 db.execute("""
                     INSERT INTO venue_image VALUES (1, ?, ?)
                     ON CONFLICT (id) DO UPDATE SET revision = excluded.revision, png = excluded.png
-                """, (secrets.token_hex(8), image))
+                """, (map_revision(image), image))
 
     def admin_save_profile(self, token, data):
         with closing(self.connect()) as db, db:
@@ -493,11 +498,14 @@ class Handler(BaseHTTPRequestHandler):
         cookie = f"{key}={token}; Path={path}; Max-Age={max_age}; HttpOnly; SameSite=Lax"
         return cookie + ("; Secure" if self.server.secure_cookie else "")
 
-    def reply(self, status, body, content_type, cookie=None):
+    def reply(self, status, body, content_type, cookie=None, *, cache_control="no-store", etag=None):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        if status != HTTPStatus.NOT_MODIFIED:
+            self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", cache_control)
+        if etag:
+            self.send_header("ETag", etag)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' blob:; style-src-attr 'unsafe-inline'; frame-ancestors 'none'")
         if cookie:
@@ -508,8 +516,29 @@ class Handler(BaseHTTPRequestHandler):
     def reply_json(self, status, data, cookie=None):
         self.reply(status, json.dumps(data, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8", cookie)
 
+    def reply_map(self, path, version):
+        seating = self.server.seating
+        if path == "/venue-default.png":
+            content, revision = seating.default_map, seating.default_map_revision
+        else:
+            content, revision = seating.map_image()
+        # An old URL can arrive during a map update. Never cache new bytes under its old version.
+        if version == [revision]:
+            cache = MAP_CACHE
+        elif version is None:
+            cache = "public, no-cache"
+        else:
+            cache = "no-store"
+        etag = f'"{revision}"'
+        requested = self.headers.get("If-None-Match", "").split(",")
+        if any(tag.strip().removeprefix("W/") in (etag, "*") for tag in requested):
+            self.reply(HTTPStatus.NOT_MODIFIED, b"", "image/png", cache_control=cache, etag=etag)
+        else:
+            self.reply(HTTPStatus.OK, content, "image/png", cache_control=cache, etag=etag)
+
     def do_GET(self):
-        path = urlsplit(self.path).path
+        url = urlsplit(self.path)
+        path = url.path
         if PROFILE_PATH.fullmatch(path):
             path = "/profile"
         if path in STATIC_FILES:
@@ -517,8 +546,8 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(HTTPStatus.OK, (ROOT / "static" / filename).read_bytes(), content_type)
         elif path == "/api/state":
             self.reply_json(HTTPStatus.OK, self.server.seating.snapshot(self.token()))
-        elif path == "/venue-map":
-            self.reply(HTTPStatus.OK, self.server.seating.map_image(), "image/png")
+        elif path in {"/venue-default.png", "/venue-map"}:
+            self.reply_map(path, parse_qs(url.query, keep_blank_values=True).get("v"))
         elif path == "/api/profile" or PROFILE_PATH.fullmatch(path.removeprefix("/api")):
             try:
                 match = PROFILE_PATH.fullmatch(path.removeprefix("/api"))

@@ -33,21 +33,24 @@ class SeatingTest(unittest.TestCase):
         self.addCleanup(thread.join)
         self.addCleanup(self.server.shutdown)
 
-    def request(self, path, data=None, cookie=""):
+    def http_response(self, path, data=None, cookie="", extra_headers=None):
         connection = HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
         try:
-            headers = {"Cookie": cookie}
+            headers = {"Cookie": cookie, **(extra_headers or {})}
             if data is None:
                 connection.request("GET", path, headers=headers)
             else:
                 headers["Content-Type"] = "application/json"
                 connection.request("POST", path, json.dumps(data), headers)
             response = connection.getresponse()
-            content = response.read()
-            payload = content if response.getheader("Content-Type") == "image/png" else json.loads(content)
-            return response.status, payload, response.getheader("Set-Cookie", "")
+            return response.status, response.read(), response.headers
         finally:
             connection.close()
+
+    def request(self, path, data=None, cookie=""):
+        status, content, headers = self.http_response(path, data, cookie)
+        payload = content if headers.get("Content-Type") == "image/png" else json.loads(content)
+        return status, payload, headers.get("Set-Cookie", "")
 
     def logins(self, count):
         cookies = []
@@ -218,7 +221,7 @@ class SeatingTest(unittest.TestCase):
     def test_map_upload_adjustment_and_reservation(self):
         admin = self.admin_cookie()
         settings = self.request("/api/admin/state", cookie=admin)[1]["settings"]
-        self.assertEqual(settings["image_url"], "/venue-default.png")
+        self.assertTrue(settings["image_url"].startswith("/venue-default.png?v="))
         self.assertTrue(all(len(table["seats"]) == 4 for table in settings["tables"]))
         settings["tables"][0]["seats"][1].update(x=0.12, y=0.45)
         settings["tables"][6]["seats"].append({"number": 5, "x": 0.72, "y": 0.39})
@@ -236,6 +239,43 @@ class SeatingTest(unittest.TestCase):
         self.assertTrue(state["map"]["image_url"].startswith("/venue-map?v="))
         self.assertEqual(self.request(state["map"]["image_url"])[1], image)
         self.assertEqual(self.change(cookie, "T7-5")[0], 200)
+
+    def test_map_cache_reuses_versions_and_revalidates_changed_images(self):
+        _, raw_state, state_headers = self.http_response("/api/state")
+        default_url = json.loads(raw_state)["map"]["image_url"]
+        self.assertEqual(state_headers["Cache-Control"], "no-store")
+        status, default, headers = self.http_response(default_url)
+        self.assertEqual(status, 200)
+        self.assertIn("immutable", headers["Cache-Control"])
+        status, body, _ = self.http_response(default_url, extra_headers={"If-None-Match": headers["ETag"]})
+        self.assertEqual((status, body), (304, b""))
+        self.assertEqual(self.http_response("/venue-default.png")[2]["Cache-Control"], "public, no-cache")
+
+        admin = self.admin_cookie()
+        settings = self.request("/api/admin/state", cookie=admin)[1]["settings"]
+        settings["image"] = base64.b64encode(default).decode("ascii")
+        status, response, _ = self.request("/api/admin/event", settings, admin)
+        self.assertEqual(status, 200)
+        first_url = response["settings"]["image_url"]
+        self.assertNotEqual(default_url, first_url)
+
+        settings = {**response["settings"], "rules": "提前到场。"}
+        status, response, _ = self.request("/api/admin/event", settings, admin)
+        self.assertEqual(status, 200)
+        self.assertEqual(response["settings"]["image_url"], first_url)
+        self.assertIn("immutable", self.http_response(first_url)[2]["Cache-Control"])
+
+        replacement = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        settings = {**response["settings"], "image": replacement}
+        status, response, _ = self.request("/api/admin/event", settings, admin)
+        self.assertEqual(status, 200)
+        second_url = self.request("/api/state")[1]["map"]["image_url"]
+        self.assertNotEqual(first_url, second_url)
+        self.assertEqual(self.http_response(second_url)[1], base64.b64decode(replacement))
+        self.assertEqual(self.http_response(first_url)[2]["Cache-Control"], "no-store")
+
+        self.assertEqual(self.request("/api/admin/event", {**response["settings"], "image": replacement}, admin)[0], 200)
+        self.assertEqual(self.request("/api/state")[1]["map"]["image_url"], second_url)
 
 
 class ExistingDatabaseTest(unittest.TestCase):
