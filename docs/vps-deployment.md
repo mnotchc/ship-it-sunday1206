@@ -1,6 +1,6 @@
 # Social Seating 的 VPS 部署参考
 
-Social Seating 在 VPS 上使用独立目录、数据库和本机端口。需要从微信扫码访问时，可参照下文的 Cloudflare Quick Tunnel 步骤，经 HTTPS 转发到本机应用。
+Social Seating 在 VPS 上使用独立目录、数据库和本机端口。公网 HTTPS 入口由 Social Seating 自己的 Cloudflare Quick Tunnel 提供，启动方式见[选座演示实例](#选座演示实例)。
 
 可以先用只监听 `127.0.0.1` 的测试页验证通路。Cloudflare 会分配一个 `*.trycloudflare.com` 地址，拿到链接的人都能打开测试页，适合放可公开的演示内容。 [Cloudflare Quick Tunnel 文档](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/)
 
@@ -16,18 +16,29 @@ Social Seating 在 VPS 上使用独立目录、数据库和本机端口。需要
 
 ## 选座演示实例
 
-应用目录为 `/srv/social-seating/releases/`，每个版本单独放置。`social-seating` 服务以同名非 root 账号运行，监听 `127.0.0.1:18766`，使用 `/srv/social-seating/data/seating.sqlite`。发布时把 [`app.py`](../app.py)、[`event.json`](../event.json) 和 [`static/`](../static/) 上传到新版本目录，持久数据库继续放在 `data/`。
+应用目录为 `/opt/social-seating/releases/`，每个版本单独放置。`social-seating` 服务以同名非 root 账号运行，监听 `127.0.0.1:18766`，使用 `/opt/social-seating/data/seating.sqlite`。发布时把 [`app.py`](../app.py)、[`event.json`](../event.json) 和 [`static/`](../static/) 上传到新版本目录，持久数据库继续放在 `data/`。
 
 在 VPS 上从当前版本目录启动实例，使用系统自带的 Python。
 
 ```bash
 systemd-run --unit=social-seating --uid=social-seating --working-directory="$(pwd)" \
   --property=Restart=on-failure --property=NoNewPrivileges=yes \
-  /usr/bin/python3 -B app.py --db /srv/social-seating/data/seating.sqlite serve --secure-cookie
+  /usr/bin/python3 -B app.py --db /opt/social-seating/data/seating.sqlite serve --secure-cookie
 curl -fsS http://127.0.0.1:18766/healthz
 ```
 
-使用 HTTPS 访问时保持 `--secure-cookie`。要签发体验邀请码，从同一个版本目录运行 `runuser -u social-seating -- python3 -B app.py --db /srv/social-seating/data/seating.sqlite invite 2`，将生成的邀请码分别交给两个体验者。结束演示时运行 `systemctl stop social-seating` 停止本次实例。
+应用启动后，单独启动 `social-seating-tunnel`。从它的日志读取本次生成的 HTTPS 域名，等到出现 `Registered tunnel connection` 后即可分发。重新启动隧道会生成新的域名。
+
+```bash
+systemd-run --unit=social-seating-tunnel --uid=social-seating --working-directory=/opt/social-seating \
+  --property=NoNewPrivileges=yes /opt/argo-proxy/cloudflared tunnel --no-autoupdate \
+  --url http://127.0.0.1:18766 --metrics 127.0.0.1:18767
+journalctl -u social-seating-tunnel -n 30 --no-pager
+```
+
+使用 HTTPS 访问时保持 `--secure-cookie`。要签发体验邀请码，从当前应用版本目录运行 `runuser -u social-seating -- python3 -B app.py --db /opt/social-seating/data/seating.sqlite invite 2`，将生成的邀请码分别交给两个体验者。
+
+结束演示时，先运行 `systemctl stop social-seating-tunnel`，再运行 `systemctl stop social-seating`。
 
 ## 在 VPS 上启动测试页
 
