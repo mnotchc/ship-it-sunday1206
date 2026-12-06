@@ -80,6 +80,12 @@ class SeatingTest(unittest.TestCase):
         self.assertEqual(signed_in["tables"][0]["seats"][1]["occupant"]["name"], "小岑")
         self.assertTrue(any(person["seat_id"] is None for person in signed_in["participants"]))
         self.assertNotIn("@example.com", json.dumps(signed_in))
+        profiles = {person["name"]: person["profile"] for person in signed_in["participants"] if "profile" in person}
+        self.assertEqual(set(profiles), {"小岑", "阿禾", "小林"})
+        for details in profiles.values():
+            self.assertTrue(details["bio"] and details["roles"] and details["seat_preferences"])
+            self.assertTrue(all(intent["detail"] for intent in details["intents"]))
+        self.assertNotIn("profile", guest["tables"][0]["seats"][1])
         self.assertEqual(self.request("/api/admin/state", cookie=cookie)[0], 401)
         self.assertEqual(self.request("/api/logout", {}, cookie)[0], 200)
         self.assertEqual(self.change(cookie, "T1-1")[0], 401)

@@ -186,9 +186,44 @@ function renderTableDetails() {
       select.setAttribute("aria-label", `${action}，${table.label} ${seat.number} 号座`);
       row.append(select);
     }
+    const person = state.participants.find((item) => item.id === seat.occupant?.id);
+    if (person?.profile) {
+      row.append(button("quiet seat-action", "查看资料", () => {
+        showView(true);
+        const details = byId(`profile-${person.id}`);
+        details.open = true;
+        details.querySelector("summary").focus();
+      }));
+    }
     rows.append(row);
   }
   detail.replaceChildren(heading, node("p", "muted", description), rows);
+}
+
+function renderProfile(person) {
+  const profile = person.profile;
+  const details = node("details", "participant-profile");
+  details.id = `profile-${person.id}`;
+  const summary = node("summary", "", "查看完整资料");
+  summary.setAttribute("aria-label", `查看${person.name}的完整资料`);
+  const fields = node("dl", "profile-fields");
+  const values = [
+    ["行业与背景", profile.industry], ["擅长技能", profile.skills.join("、")],
+    ["长期兴趣", profile.interests.join("、")], ["最近在做", profile.current_focus],
+    ["过往经历", profile.experience], ["希望遇见", profile.looking_for],
+    ["想讨论的话题", profile.topics.join("、")], ["愿意分享", profile.can_share],
+    ["今日参与方式", profile.participation], ["交流偏好", profile.exchange],
+    ["座位偏好", profile.seat_preferences],
+  ];
+  for (const [label, value] of values) fields.append(node("dt", "", label), node("dd", "", value));
+  const intents = node("ul", "profile-intents");
+  for (const intent of profile.intents) {
+    const item = node("li");
+    item.append(node("strong", "", intent.title), node("p", "", intent.detail));
+    intents.append(item);
+  }
+  details.append(summary, node("h3", "", "本场活动诉求"), intents, fields);
+  return details;
 }
 
 function renderPeople() {
@@ -197,9 +232,13 @@ function renderPeople() {
   byId("people-count").textContent = state.me ? `${state.participants.length} 人` : "";
   byId("people-empty").textContent = state.me ? "" : "进入活动后可以查看参会者及其座位。";
   for (const person of state.participants) {
-    const row = node("li", "person");
+    const item = node("li", "participant");
+    const row = node("div", "person");
     const name = person.id === state.me.id ? `${person.name}（我）` : person.name;
-    row.append(node("strong", "", name));
+    const heading = node("div", "seat-info");
+    heading.append(node("strong", "", name));
+    if (person.profile) heading.append(node("span", "", person.profile.roles.join(" · ")));
+    row.append(heading);
     const location = findSeat(person.seat_id);
     if (location) {
       row.append(button("secondary", location.label, () => {
@@ -209,7 +248,13 @@ function renderPeople() {
     } else {
       row.append(node("span", "muted", "未选座"));
     }
-    container.append(row);
+    item.append(row);
+    if (person.profile) {
+      item.append(node("p", "profile-bio", person.profile.bio), renderProfile(person));
+    } else {
+      item.append(node("p", "profile-bio muted", "暂无公开详细资料"));
+    }
+    container.append(item);
   }
 }
 

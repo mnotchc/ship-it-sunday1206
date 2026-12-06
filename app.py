@@ -19,7 +19,7 @@ from venue import Venue, required_text
 
 
 ROOT = Path(__file__).resolve().parent
-VERSION = "0.0.2"
+VERSION = "0.0.3"
 SESSION_SECONDS = 86400
 STATIC_FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -47,6 +47,8 @@ def password_hash(password, salt):
 class Seating:
     def __init__(self, config, database):
         self.database = database
+        self.public_profiles = {(person["id"], person["name"]): person["public_profile"]
+                                for person in config.get("participants", []) if "public_profile" in person}
         database.parent.mkdir(parents=True, exist_ok=True)
         with closing(self.connect()) as db, db:
             db.executescript("""
@@ -90,7 +92,8 @@ class Seating:
             if stored_event is None:
                 db.execute("INSERT INTO event VALUES (?)", (config["id"],))
                 for person in config.get("participants", []):
-                    row = db.execute("INSERT INTO participants (public_name) VALUES (?)", (person["name"],))
+                    row = db.execute("INSERT INTO participants (id, public_name) VALUES (?, ?)",
+                                     (person.get("id"), person["name"]))
                     if person.get("seat"):
                         db.execute("INSERT INTO reservations VALUES (?, ?)", (row.lastrowid, person["seat"]))
             elif stored_event["id"] != config["id"]:
@@ -167,7 +170,8 @@ class Seating:
                 person = {"id": row["id"], "name": row["public_name"] or self.participant_name(row["id"]),
                           "seat_id": row["seat_id"]}
                 if viewer is not None:
-                    people.append(person)
+                    profile = self.public_profiles.get((row["id"], row["public_name"]))
+                    people.append({**person, "profile": profile} if profile else person)
                 if person["id"] == viewer:
                     me = person
                 if person["seat_id"]:

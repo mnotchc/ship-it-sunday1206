@@ -85,6 +85,17 @@ input, textarea, select { width: 100%; min-height: 42px; padding: 7px 9px; borde
 .my-seat { margin: 7px 0 10px; color: var(--green-dark); font-weight: 750; }
 .person, .seat-row { min-height: 46px; border-top: 1px solid var(--line); padding: 5px 0; font-size: .82rem; }
 .person { padding-block: 9px; }
+.participant { border-top: 1px solid var(--line); padding-bottom: 11px; }
+.participant .person { border-top: 0; }
+.profile-bio, .participant-profile { font-size: .85rem; line-height: 1.55; }
+.participant-profile { margin-top: 5px; }
+.participant-profile summary { width: fit-content; color: var(--green-dark); cursor: pointer; }
+.participant-profile h3 { margin: 12px 0 4px; font-size: .85rem; }
+.profile-intents { padding-left: 20px; margin: 0 0 12px; }
+.profile-intents li + li { margin-top: 5px; }
+.profile-fields { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 5px 10px; margin: 0; }
+.profile-fields dt { color: var(--muted); }
+.profile-fields dd { margin: 0; }
 .seat-list { margin-top: 9px; }
 .seat-row.active { background: var(--green-light); border-radius: 5px; padding-inline: 6px; }
 .seat-action { flex-shrink: 0; min-height: 34px; }
