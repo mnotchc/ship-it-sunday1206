@@ -12,6 +12,17 @@ for (const form of document.querySelectorAll('[data-counter-form]')) {
   }
 }
 
+const writingHint = document.querySelector('[data-writing-hint]');
+if (writingHint) {
+  const prompts = document.querySelectorAll('[data-writing-prompt]');
+  for (const prompt of prompts) {
+    prompt.addEventListener('click', () => {
+      for (const option of prompts) option.setAttribute('aria-pressed', String(option === prompt));
+      writingHint.textContent = prompt.dataset.writingPrompt;
+    });
+  }
+}
+
 for (const form of document.querySelectorAll('[data-confirm]')) {
   form.addEventListener('submit', (event) => {
     if (!window.confirm(form.dataset.confirm)) event.preventDefault();

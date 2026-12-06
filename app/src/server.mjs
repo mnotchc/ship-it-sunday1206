@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
-import { openStore, databasePath, eventSettings, locationsOpen, postFields, visiblePost, registrationSettings,
+import { openStore, databasePath, eventSettings, guidanceStage, locationsOpen, postFields, visiblePost, registrationSettings,
   siteAuthorId } from './storage.mjs';
 import { insightWorker, loadInsights } from './insights.mjs';
 import { createSession, dropSession, userFor, getToken, hashPassword, passwordMatches, sameOrigin, rateLimiter,
@@ -14,7 +14,7 @@ const local = process.argv.includes('--local');
 const host = env.HOST || '127.0.0.1';
 const port = Number(env.PORT || (local ? 8786 : 8080));
 const publicOrigin = env.PUBLIC_BASE_URL ? new URL(env.PUBLIC_BASE_URL).origin : '';
-const min = Number(env.FIRST_POST_MIN_CHARS || 50);
+const min = Number(env.FIRST_POST_MIN_CHARS || 20);
 const interval = Number(env.AI_REFRESH_INTERVAL_SECONDS || 60) * 1000;
 const timeout = Number(env.AI_TIMEOUT_SECONDS || 25) * 1000;
 if (publicOrigin && (!publicOrigin.startsWith('https://') || host !== '127.0.0.1')) {
@@ -43,7 +43,8 @@ const assets = new Map([
 ].map(([path, [type, name]]) => [path, { type, data: readFileSync(new URL('../public/' + name, import.meta.url)) }]));
 
 function safeNext(value) {
-  return /^\/(?:square|insights|me|people(?:\/\d+)?|posts\/(?:\d+|new))$/.test(value || '') ? value : '';
+  const path = value?.trim() || '';
+  return /^\/(?:square|insights|me|people(?:\/\d+)?|posts\/(?:new|\d+(?:#comments)?))$/.test(path) ? path : '';
 }
 
 function withNext(path, next) {
@@ -53,6 +54,14 @@ function withNext(path, next) {
 function seedPreview() {
   return store.all('SELECT title, body FROM posts WHERE author_id IS NULL AND hidden = 0 ' +
     'ORDER BY created_at DESC, id DESC LIMIT 2');
+}
+
+const previewLimit = 3;
+
+function squarePreview() {
+  return store.all('SELECT ' + postFields + ' FROM posts p LEFT JOIN users u ON p.author_id = u.id ' +
+    'WHERE ' + visiblePost + ' ORDER BY p.author_id IS NULL, comment_count DESC, p.created_at DESC, p.id DESC LIMIT ?',
+  previewLimit + 1);
 }
 
 function getPost(id, ownerId = null) {
@@ -101,7 +110,7 @@ function profilePage(context, event, fields, error) {
 async function authPage(request, response, context, url, fields, post) {
   const register = url.pathname !== '/login';
   const next = safeNext(fields?.next || url.searchParams.get('next'));
-  if (context.user) return redirect(response, context.user.unlocked_at ? next || '/square' : withNext('/contribute', next));
+  if (context.user) return redirect(response, next || '/square');
   const invite = fields?.invite?.trim() || '';
   const registration = register ? registrationSettings(store) : null;
   const unavailable = registration && registrationUnavailable(registration);
@@ -109,6 +118,7 @@ async function authPage(request, response, context, url, fields, post) {
   const show = (error = '', status = 200, { blocked = unavailable?.message, usernameError } = {}) =>
     send(response, status, views.welcome(context, {
       register, invite, next, posts, error, blocked, username: fields?.username, usernameError,
+      stage: guidanceStage(eventSettings(store)),
     }));
   if (!post) {
     if (getToken(request)) dropSession(store, request, response, Boolean(publicOrigin));
@@ -140,7 +150,7 @@ async function authPage(request, response, context, url, fields, post) {
     if (result.wrongInvite) return show('活动邀请码不正确。', 422);
     if (!result.user) return show('', 409, { usernameError: '用户名已被使用，请换一个。' });
     createSession(store, response, result.user.id, Boolean(publicOrigin));
-    return redirect(response, withNext('/contribute', next));
+    return redirect(response, '/square');
   }
   if (!username || !password || password.length > 128) return show('用户名或密码不正确。', 401);
   const user = store.get('SELECT id, password_hash, unlocked_at, suspended FROM users WHERE username_key = ?', key);
@@ -148,7 +158,7 @@ async function authPage(request, response, context, url, fields, post) {
     return show('用户名或密码不正确，或账号已暂停。', 401);
   }
   createSession(store, response, user.id, Boolean(publicOrigin));
-  return redirect(response, user.unlocked_at ? next || '/square' : withNext('/contribute', next));
+  return redirect(response, next || '/square');
 }
 
 function registrationUnavailable(settings) {
@@ -210,16 +220,20 @@ async function route(request, response, context) {
       return redirect(response, next || '/square');
     }
     return send(response, input?.error ? 422 : 200,
-      views.contribute(context, { posts: seedPreview(), min, fields: input, error: input?.error, next }));
-  }
-  if (!user.unlocked_at) {
-    if (post || path === '/insights/content') throw new HttpError(403, '请先完成首次分享。');
-    return redirect(response, withNext('/contribute', safeNext(path)));
+      views.contribute(context, { min, fields: input, error: input?.error, next }));
   }
 
   const event = eventSettings(store);
   context.siteAuthorId = siteAuthorId(store);
   if (!post && path === '/square') {
+    const stage = guidanceStage(event);
+    if (!user.unlocked_at) {
+      const posts = squarePreview();
+      return send(response, 200, views.square(context, {
+        posts: posts.slice(0, previewLimit), phase: event.phase, stage,
+        preview: { min, teaser: posts[previewLimit] },
+      }));
+    }
     const search = (url.searchParams.get('q') || '').trim().slice(0, 120);
     const requestedPage = Number(url.searchParams.get('page'));
     const pageNumber = Math.min(10_000, Math.max(1, Math.trunc(requestedPage) || 1));
@@ -227,16 +241,28 @@ async function route(request, response, context) {
       'WHERE ' + visiblePost + ' AND (instr(lower(p.title), lower(?)) > 0 OR instr(lower(p.body), lower(?)) > 0) ' +
       'ORDER BY p.created_at DESC, p.id DESC LIMIT 21 OFFSET ?', search, search, (pageNumber - 1) * 20);
     return send(response, 200, views.square(context, {
-      posts: posts.slice(0, 20), search, pageNumber, hasMore: posts.length > 20, phase: event.phase,
+      posts: posts.slice(0, 20), search, pageNumber, hasMore: posts.length > 20,
+      phase: event.phase, stage,
     }));
   }
+  const postMatch = /^\/posts\/(\d+)(?:\/(edit|delete|comments))?$/.exec(path);
+  if (!user.unlocked_at) {
+    if (path === '/insights/content') throw new HttpError(403, '请先完成首次分享。');
+    if (!post && path === '/posts/new') return redirect(response, '/contribute');
+    if (!post && postMatch && !postMatch[2]) {
+      const current = squarePreview().slice(0, previewLimit).find(({ id }) => id === Number(postMatch[1]));
+      if (current) return send(response, 200, views.postDetail(context, { post: current, comments: getComments(current.id), min }));
+    }
+    const next = postMatch?.[2] === 'comments' ? '/posts/' + postMatch[1] + '#comments' : safeNext(path);
+    return send(response, 403, views.unlockRequired(context, { min, next }));
+  }
   if (path === '/posts/new') {
-    if (!post) return send(response, 200, views.editPost(context, {}));
+    const stage = guidanceStage(event);
+    if (!post) return send(response, 200, views.editPost(context, { stage }));
     const input = postFieldsFrom(fields);
-    if (input.error) return send(response, 422, views.editPost(context, { fields: input, error: input.error }));
+    if (input.error) return send(response, 422, views.editPost(context, { stage, fields: input, error: input.error }));
     return redirect(response, '/posts/' + insertPost(user, input));
   }
-  const postMatch = /^\/posts\/(\d+)(?:\/(edit|delete|comments))?$/.exec(path);
   if (postMatch) {
     const action = postMatch[2];
     const current = getPost(Number(postMatch[1]), post && action === 'delete' ? user.id : null);

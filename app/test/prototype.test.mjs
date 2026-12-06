@@ -8,7 +8,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { openStore } from '../src/storage.mjs';
+import { guidanceStage, openStore } from '../src/storage.mjs';
+import { square } from '../src/views.mjs';
 import { setAdminAccount } from '../src/admin-auth.mjs';
 
 const invite = 'shipit001';
@@ -19,7 +20,7 @@ async function start(t, options = {}) {
   const app = spawn(process.execPath, ['src/server.mjs', ...(options.local ? ['--local'] : [])], {
     cwd: fileURLToPath(new URL('../', import.meta.url)),
     env: { ...process.env, HOST: '127.0.0.1', PORT: '0', DATABASE_PATH: ':memory:', LOCAL_DATABASE_PATH: ':memory:',
-      PUBLIC_BASE_URL: '', FIRST_POST_MIN_CHARS: '50', AI_REFRESH_INTERVAL_SECONDS: '1',
+      PUBLIC_BASE_URL: '', FIRST_POST_MIN_CHARS: '', AI_REFRESH_INTERVAL_SECONDS: '1',
       AI_TIMEOUT_SECONDS: '0.7', LLM_BASE_URL: '', LLM_API_KEY: '', LLM_MODEL: '', ...options.env },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -79,6 +80,20 @@ async function eventually(check) {
   assert.fail('等待后台更新超时');
 }
 
+test('赛程提示在北京时间的阶段边界切换', () => {
+  const at = (clock) => Date.parse('2026-12-06T' + clock + ':00+08:00');
+  const list = (clock) => square({}, { posts: [], search: '', pageNumber: 1,
+    phase: '活动交流', stage: guidanceStage({}, at(clock)) });
+  assert.doesNotMatch(list('09:29'), /event-guide/);
+  assert.match(list('09:30'), /好的想法，往往从别人的真实经历开始/);
+  assert.match(list('12:00'), /找到真正有这个需求的人/);
+  assert.match(list('15:00'), /别闭门造车/);
+  assert.match(list('15:00'), /参与过改进的作品/);
+  assert.match(list('18:00'), /还有谁值得邀请来体验一下/);
+  assert.doesNotMatch(list('19:00'), /event-guide/);
+  assert.equal(guidanceStage({ guidanceTimes: { tryout: '2026-12-06T16:00:00+08:00' } }, at('15:00')), 'build');
+});
+
 test('注册、解锁、帖子评论和找人权限', { timeout: 15_000 }, async (t) => {
   const app = await start(t, { local: true, env: { SHIP_IT_RELEASE: 'fixture-release' } });
   const first = app.session();
@@ -91,25 +106,39 @@ test('注册、解锁、帖子评论和找人权限', { timeout: 15_000 }, async
   assert.equal((await visitor('/insights/content')).status, 401);
   const welcome = (await visitor('/?invite=旧链接邀请码')).body;
   assert.match(welcome, /活动邀请码/);
+  assert.match(welcome, /别等到 Demo 才让大家认识你的作品/);
   assert.match(welcome, /placeholder="1–24 个字符，用户名不可重复"/);
   assert.match(welcome, /placeholder="6–128 个字符"/);
   assert.doesNotMatch(welcome, /旧链接邀请码|shipit001/);
   assert.equal((await visitor('/register', { username: '未注册', password, invite: '错误', consent: 'on' })).status, 422);
 
   const registered = await register(first, '甲');
-  assert.equal(registered.location, '/contribute');
+  assert.equal(registered.location, '/square');
   assert.match(registered.cookie, /HttpOnly; SameSite=Lax/);
   const duplicateName = await register(second, '甲');
   assert.equal(duplicateName.status, 409);
   assert.match(duplicateName.body, /aria-invalid="true" aria-describedby="username-error"><small class="field-error" id="username-error" role="alert">用户名已被使用/);
   assert.equal((await register(second, '探路乙')).status, 303);
-  assert.match((await first('/contribute')).body, /至少 50 个非空白字符/);
-  assert.equal((await first('/square')).location, '/contribute?next=%2Fsquare');
+  const firstEditor = (await first('/contribute')).body;
+  assert.match(firstEditor, /至少 20 个非空白字符/);
+  assert.match(firstEditor, /<details class="tip contribution-guide"><summary>/);
+  assert.match(firstEditor, /无需透露自己的核心参赛创意/);
+  assert.match(firstEditor, /placeholder="分享经历或想法，也可以发帖找队友、推广作品，或者为作品拉拉票。"/);
+  assert.doesNotMatch(firstEditor, /先看看大家可以聊什么/);
+  const preview = await first('/square');
+  assert.equal(preview.status, 200);
+  assert.match(preview.body, /预览模式/);
+  assert.match(preview.body, /分享至少20字，即可解锁全部帖子、AI洞察和现场找人功能/);
+  assert.match(preview.body, /href="\/contribute">写下我的第一条分享/);
   assert.equal((await first('/insights/content')).status, 403);
   assert.equal((await first('/posts/new', { body: '不可越过首次贡献' })).status, 403);
-  assert.equal((await first('/contribute', { body: '太 短' })).status, 422);
-  assert.equal((await first('/contribute', { body: firstPost })).status, 303);
+  assert.equal((await first('/contribute', { body: firstPost.slice(0, 19) + '  ' })).status, 422);
+  const firstDraft = firstPost.slice(0, 19) + '甲';
+  assert.equal((await first('/contribute', { title: '甲的首次分享', body: firstDraft })).status, 303);
   assert.equal((await second('/contribute', { body: firstPost + '体验反馈。' })).status, 303);
+  const editor = (await first('/posts/new')).body;
+  assert.match(editor, /今天正在做什么？/);
+  assert.equal((editor.match(/type="button" aria-pressed="false" data-writing-prompt/g) || []).length, 5);
 
   const title = "会场'约聊";
   const created = await first('/posts/new', { title, body: '<script>test</script> https://example.org/demo' });
@@ -119,12 +148,41 @@ test('注册、解锁、帖子评论和找人权限', { timeout: 15_000 }, async
   const detail = (await second(path)).body;
   assert.match(detail, /&lt;script&gt;test&lt;\/script&gt;/);
   assert.match(detail, /href="https:\/\/example\.org\/demo"/);
+  assert.match(detail, /不妨找作者当面聊聊/);
+  assert.doesNotMatch((await first(path)).body, /有人对你的想法感兴趣/);
   assert.match((await second('/square?q=' + encodeURIComponent(title))).body, /会场&#39;约聊/);
   assert.equal((await second(path + '/delete', {})).status, 403);
   assert.equal((await second(path + '/comments', { body: '来聊' })).status, 303);
   const myComments = (await second('/me')).body;
   const remove = myComments.match(/action="(\/comments\/\d+\/delete\?from=me)"/)[1];
-  assert.match((await first(path)).body, /来聊/);
+  const withComment = (await first(path)).body;
+  assert.match(withComment, /来聊/);
+  assert.match(withComment, /有人对你的想法感兴趣/);
+  assert.doesNotMatch((await second(path)).body, /有人对你的想法感兴趣/);
+
+  assert.equal((await second('/posts/new', { title: '较新的现场分享', body: '晚一点也可以约聊。' })).status, 303);
+  assert.equal((await register(visitor, '预览参赛者')).location, '/square');
+  const previewSquare = (await visitor('/square?q=甲的首次分享&page=2')).body;
+  assert.match(previewSquare, /preview-teaser/);
+  assert.match(previewSquare, /甲的首次分享/);
+  assert.ok(!previewSquare.includes(firstDraft));
+  assert.doesNotMatch(previewSquare, /href="\/posts\/1(?:#comments)?"/);
+  assert.equal((previewSquare.match(/class="panel post-card"/g) || []).length, 3);
+  assert.equal((await visitor('/posts/1')).status, 403);
+  const previewDetail = await visitor(path);
+  assert.equal(previewDetail.status, 200);
+  assert.match(previewDetail.body, /&lt;script&gt;test&lt;\/script&gt;/);
+  assert.match(previewDetail.body, /来聊/);
+  assert.doesNotMatch(previewDetail.body, /<textarea name="body"/);
+  const unlock = '/contribute?next=' + encodeURIComponent(path + '#comments');
+  assert.ok(previewDetail.body.includes('href="' + unlock + '"'));
+  assert.equal((await visitor(path + '/comments', { body: '不可越过解锁' })).status, 403);
+  for (const restricted of ['/people/1', '/insights']) {
+    const blocked = await visitor(restricted);
+    assert.equal(blocked.status, 403);
+    assert.match(blocked.body, /写下我的第一条分享/);
+  }
+
   assert.equal((await first(remove, {})).status, 403);
   assert.equal((await second(remove, {})).location, '/me');
   assert.doesNotMatch((await first(path)).body, /来聊/);
@@ -157,6 +215,9 @@ test('注册、解锁、帖子评论和找人权限', { timeout: 15_000 }, async
   });
   assert.match(rules, /相关原帖/);
   assert.match(rules, /2 位现场作者/);
+  assert.equal((await visitor(unlock, { body: firstPost })).location, path + '#comments');
+  assert.doesNotMatch((await visitor('/square')).body, /预览模式/);
+  assert.equal((await visitor('/posts/1')).status, 200);
 });
 
 test('洞察溯源、格式异常和超时时的降级', { timeout: 16_000 }, async (t) => {
@@ -231,7 +292,7 @@ test('独立后台登录、内容管理、备份和导出', { timeout: 18_000 },
   app = await start(t, { env: { DATABASE_PATH: dbPath } });
   const operator = app.session();
   const participant = app.session();
-  assert.equal((await register(participant, '普通成员')).location, '/contribute');
+  assert.equal((await register(participant, '普通成员')).location, '/square');
   await participant('/contribute', { title: '第一条帖子', body: firstPost });
   assert.equal((await participant('/admin')).location, '/admin/login');
   assert.equal((await participant('/admin/data/export', {})).status, 401);
@@ -277,16 +338,23 @@ test('独立后台登录、内容管理、备份和导出', { timeout: 18_000 },
   assert.equal((await operator('/admin/posts/2/edit', { title: '活动新问题', body: '修改后的种子正文' })).status, 303);
   assert.match((await app.session()('/')).body, /活动新问题/);
   assert.match((await participant('/posts/2')).body, /活动新问题/);
+  const previewer = app.session();
+  assert.equal((await previewer('/login', { username: testName, password })).location, '/square');
+  const previewFeed = (await previewer('/square')).body;
+  assert.match(previewFeed, /第一条帖子[\s\S]+活动新问题/);
+  assert.match((await previewer('/posts/2')).body, /修改后的种子正文/);
   await participant('/posts/1/comments', { body: '给原帖留一条评论' });
   assert.match((await participant('/posts/1')).body, /class="comment"[\s\S]+class="author-badge" href="\/people\/1"/);
   assert.match((await operator('/admin/comments/1')).body, /给原帖留一条评论/);
   assert.equal((await operator('/admin/comments/1/hide', {})).status, 303);
   assert.doesNotMatch((await participant('/posts/1')).body, /给原帖留一条评论/);
+  assert.doesNotMatch((await previewer('/posts/1')).body, /给原帖留一条评论/);
   const restored = await operator('/admin/comments/1/restore', {});
   assert.equal(restored.status, 303);
   assert.match((await participant('/posts/1')).body, /给原帖留一条评论/);
   assert.equal((await operator('/admin/posts/1/hide', {})).status, 303);
   assert.equal((await participant('/posts/1')).status, 404);
+  assert.equal((await previewer('/posts/1')).status, 403);
   assert.equal((await participant('/me', { location: '会场左侧' })).status, 303);
   const hiddenProfile = (await participant(authorLink)).body;
   assert.doesNotMatch(hiddenProfile, /会场左侧|第一条帖子/);

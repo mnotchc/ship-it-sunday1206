@@ -9,6 +9,16 @@ const timeFormat = new Intl.DateTimeFormat('zh-CN', {
 });
 export const time = (stamp) => timeFormat.format(stamp);
 const notice = (error) => error ? '<p class="notice error" role="alert">' + escape(error) + '</p>' : '';
+const stageTips = {
+  morning: '好的想法，往往从别人的真实经历开始。也可以在广场发帖找队友。',
+  build: '找到真正有这个需求的人，和 TA 聊聊你的方案。',
+  tryout: '别闭门造车，邀请几个人来体验你的半成品。',
+  beforeDemo: '三分钟很短。让大家在 Demo 之前就了解你的作品。',
+};
+
+function eventGuide(stage, extra = '') {
+  return stageTips[stage] ? '<aside class="notice event-guide"><p>' + stageTips[stage] + '</p>' + extra + '</aside>' : '';
+}
 
 export function usernameField(username, { error, login = false } = {}) {
   return '<label>用户名<input name="username" required maxlength="48" autocomplete="username" ' +
@@ -46,7 +56,7 @@ export function page(context, title, body, active = '') {
     '</head><body><header class="top"><div class="top-inner">' +
     '<a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span>相遇</a>' +
     '<div class="event-tag">Ship it Sunday #016</div>' +
-    (context.user?.unlocked_at ? menu(active) : '') + '</div></header>' +
+    (context.user ? menu(active) : '') + '</div></header>' +
     '<main id="main" class="shell">' + body + '</main></body></html>';
 }
 
@@ -56,7 +66,7 @@ function heading(title, description, action = '') {
 }
 
 function privacy(context) {
-  return '你发布的内容对本场已解锁成员可见，并可能由 AI 服务归纳整理。请勿发布保密信息或未经同意的他人隐私。会场位置由你自行填写，可随时隐藏。' +
+  return '你发布的内容对本场已解锁成员可见，也可能出现在注册成员的广场预览中。公开内容可能由 AI 服务归纳整理。请勿发布保密信息或未经同意的他人隐私。会场位置由你自行填写，可随时隐藏。' +
     (context.contact ? '联系管理员：' + escape(context.contact) + '。' : '如需举报或删除协助，请现场联系活动工具维护者。');
 }
 
@@ -89,7 +99,7 @@ function preview(posts) {
     '<p>' + escape(brief(post.body, 105)) + '</p></article>').join('') + '</section>';
 }
 
-export function welcome(context, { register, invite, next, posts, error, blocked, username, usernameError }) {
+export function welcome(context, { register, invite, next, posts, error, blocked, username, usernameError, stage }) {
   const alternate = new URLSearchParams();
   if (next) alternate.set('next', next);
   const query = alternate.size ? '?' + escape(alternate.toString()) : '';
@@ -110,25 +120,41 @@ export function welcome(context, { register, invite, next, posts, error, blocked
     '<button>' + (register ? '加入活动' : '进入广场') + '</button></form>') + '</section>';
   return page(context, register ? '注册' : '登录', '<div class="welcome-grid"><section class="welcome-copy">' +
     '<div class="event-line">12 月 6 日 · AI Hacker House</div>' +
-    '<h1>现场这么多人，<br>你想和谁<span>聊一聊？</span></h1>' +
-    '<p>分享一个真实问题、一段经历或一个想法。看看大家在做什么，再找到值得当面聊的人。</p>' +
-    '</section>' + form + '</div>' + preview(posts));
+    '<h1>好的作品，<br><span>不必一个人完成。</span></h1>' +
+    '<p>交换灵感，发现真实需求，碰撞不同观点，寻找第一批体验者。</p>' +
+    '<p>别等到 Demo 才让大家认识你的作品。从现在开始，让更多人了解、参与并见证它的诞生。</p>' +
+    '</section>' + form + '</div>' + eventGuide(stage) + preview(posts));
 }
 
 function postForm({ action, title = '', body = '', min = 1, label, error,
-  bodyHelp = '', bodyPlaceholder = '你遇到了什么，或者想和谁聊聊？' }) {
+  bodyHelp = '', bodyNote = '', bodyPlaceholder = '你遇到了什么，或者想和谁聊聊？' }) {
   return '<form class="panel editor" method="post" action="' + action + '" data-counter-form>' + notice(error) +
     '<label>标题 <small>选填</small><input name="title" maxlength="100" value="' + escape(title) +
     '" placeholder="给这段分享起个名字"></label>' + bodyHelp +
     '<label>正文<textarea name="body" rows="6" maxlength="4000" required data-counter-input placeholder="' +
-    escape(bodyPlaceholder) + '">' + escape(body) + '</textarea></label>' +
+    escape(bodyPlaceholder) + '">' + escape(body) + '</textarea></label>' + bodyNote +
     '<div class="form-footer"><span class="muted" data-counter data-min="' + min + '">' +
     (min > 1 ? '至少 ' + min + ' 个非空白字符' : '支持文字和链接') +
     '</span><button>' + label + '</button></div></form>';
 }
 
-export function contribute(context, { posts, min, fields, error, next }) {
-  const action = '/contribute' + (next ? '?next=' + escape(encodeURIComponent(next)) : '');
+function contributeLink(next) {
+  return '/contribute' + (next ? '?next=' + escape(encodeURIComponent(next)) : '');
+}
+
+function unlockPanel(min, next, description = '') {
+  return '<section id="unlock" class="panel unlock-panel"><h2>用一个想法，交换更多灵感</h2>' +
+    (description ? '<p>' + description + '</p>' : '') +
+    '<p>分享至少' + min + '字，即可解锁全部帖子、AI洞察和现场找人功能</p>' +
+    '<a class="button" href="' + contributeLink(next) + '">写下我的第一条分享</a></section>';
+}
+
+export function unlockRequired(context, { min, next }) {
+  return page(context, '解锁广场', '<a class="back" href="/square">← 返回广场</a>' + unlockPanel(min, next));
+}
+
+export function contribute(context, { min, fields, error, next }) {
+  const action = contributeLink(next);
   const guideTitle = '不知道写什么？试试这些方向';
   const directions = '<ul>' +
     '<li>你什么时候特别想认识新朋友？又是什么让你放弃了？</li>' +
@@ -139,18 +165,18 @@ export function contribute(context, { posts, min, fields, error, next }) {
     '<li>你观察到了什么值得解决的社交需求或痛点？</li>' +
     '<li>有没有关于社交产品的思考、猜想，或者还没想明白的问题？</li>' +
     '<li>有什么问题想听听其他参赛者的看法？</li></ul>';
-  const bodyHelp = '<details class="tip mobile-tip"><summary>' + guideTitle + '</summary>' + directions + '</details>';
-  return page(context, '首次分享',
-    '<div class="page-title"><div><h1>用一个想法，交换更多灵感</h1>' +
-    '<p>分享一段真实的经历、观察、疑问或产品思考，即可解锁其他参与者的分享、AI 需求洞察和现场找人功能。</p>' +
+  const bodyHelp = '<details class="tip contribution-guide"><summary>' + guideTitle + '</summary><div>' +
+    '<p>分享一段真实经历、一个疑问或一段开发进展，即可解锁其他参与者的分享、AI 需求洞察和现场找人功能。</p>' +
     '<p>不必有答案，也不必是一份完整的产品创意。哪怕是一段吐槽、一个疑问或一次失败的经历，都可能收获有价值的灵感和共鸣。' +
-    '我们希望在正式开发开始前，一起发现更多值得解决的问题。</p>' +
-    '<p>不限主题，不限表达形式。无需透露自己的核心参赛创意，分享你愿意公开的部分即可。</p></div></div>' +
-    '<div class="content-grid">' +
-    postForm({ ...fields, action, min, error, label: '分享并获取灵感', bodyHelp,
-      bodyPlaceholder: '写下你愿意分享的一段经历、一个观察，或者一个还没想明白的问题……' }) +
-    '<aside class="panel tip desktop-tip"><h2>' + guideTitle + '</h2>' + directions + '</aside></div>' +
-    preview(posts) + '<form method="post" action="/logout"><button class="subtle">退出登录</button></form>');
+    '如果已经在做作品，也可以请大家聊聊他们遇到的实际问题。</p>' +
+    '<p>不限主题，不限表达形式。无需透露自己的核心参赛创意，分享你愿意公开的部分即可。</p>' +
+    directions + '</div></details>';
+  const back = next?.endsWith('#comments') ? escape(next) : '/square';
+  return page(context, '首次分享',
+    '<a class="back" href="' + back + '">← 返回预览</a>' +
+    heading('用一个想法，交换更多灵感', '分享一段经历、一个疑问或一段开发进展。写满 ' + min + ' 字即可解锁。') +
+    postForm({ ...fields, action, min, error, label: '发布并解锁', bodyHelp,
+      bodyPlaceholder: '分享经历或想法，也可以发帖找队友、推广作品，或者为作品拉拉票。' }), '/square');
 }
 
 function postCard(context, post) {
@@ -163,26 +189,69 @@ function postCard(context, post) {
     findLink(post.author_id, post.source) + '</div></article>';
 }
 
-export function square(context, { posts, search, pageNumber, hasMore, phase }) {
+function teaserCard(post) {
+  const body = Array.from(post.body.replace(/\s+/g, ' '));
+  const excerpt = body.slice(0, Math.min(44, body.length - 1)).join('');
+  return '<article class="panel post-card preview-teaser" aria-hidden="true">' +
+    '<h2>' + escape(post.title ? brief(post.title, 28) : '更多分享') + '</h2>' +
+    (excerpt ? '<p class="muted">' + escape(excerpt) + '…</p>' : '') + '</article>';
+}
+
+export function square(context, { posts, search = '', pageNumber = 1, hasMore, phase, stage, preview }) {
   const query = (number) => '?' + escape(new URLSearchParams({ q: search, page: number }).toString());
+  const extra = stage === 'beforeDemo'
+    ? '<p>今天有哪些人了解过你的作品？还有谁值得邀请来体验一下？</p>'
+    : stage === 'build' || stage === 'tryout'
+      ? '<p>不用等作品全部完成，就可以邀请其他 Builder 来看看。</p>' +
+        '<p>比起听三分钟的产品介绍，人们往往更容易理解一个自己亲身体验过、甚至参与过改进的作品。</p>'
+      : '';
+  const list = '<div class="post-stack">' + (posts.length ? posts.map((post) => postCard(context, post)).join('') :
+      '<p class="panel empty">' + (search ? '没有找到相关帖子，试试其他关键词。' : '还没有帖子，来写第一条分享吧。') +
+      '</p>') + (preview?.teaser ? teaserCard(preview.teaser) : '') + '</div>';
+  const guide = !search && pageNumber === 1 ? eventGuide(stage, extra) : '';
+  if (preview) {
+    return page(context, '广场预览', heading('现场广场 <span class="tag preview-label">预览模式</span>', escape(phase),
+      '<a class="button secondary" href="#unlock">解锁全部</a>') + guide + list + unlockPanel(preview.min) +
+      '<form class="preview-logout" method="post" action="/logout"><button class="subtle">退出登录</button></form>', '/square');
+  }
   return page(context, '广场', heading('现场广场', escape(phase),
-    '<a class="button" href="/posts/new">写一条分享</a>') +
+    '<a class="button" href="/posts/new">写一条分享</a>') + guide +
     '<form class="search" action="/square" method="get" role="search">' +
     '<input name="q" aria-label="搜索帖子" placeholder="搜原帖里的关键词" maxlength="120" value="' +
-    escape(search) + '"><button class="secondary">搜索</button></form>' +
-    '<div class="post-stack">' + (posts.length ? posts.map((post) => postCard(context, post)).join('') :
-      '<p class="panel empty">' + (search ? '没有找到相关帖子，试试其他关键词。' : '还没有帖子，来写第一条分享吧。') +
-      '</p>') + '</div><nav class="pager" aria-label="帖子分页">' +
+    escape(search) + '"><button class="secondary">搜索</button></form>' + list +
+    '<nav class="pager" aria-label="帖子分页">' +
     (pageNumber > 1 ? '<a href="/square' + query(pageNumber - 1) + '">上一页</a>' : '') +
     (hasMore ? '<a href="/square' + query(pageNumber + 1) + '">下一页</a>' : '') + '</nav>', '/square');
 }
 
-export function editPost(context, { post, fields, error }) {
+const writingPrompts = [
+  ['找人讨论一下', '你想和大家聊哪个问题？哪些经历或观点会帮助你想清楚？'],
+  ['验证我的想法', '你想解决谁的什么问题？可以请有过类似经历的人聊聊他们是怎么应对的。'],
+  ['招募体验者', '让更多人亲身体验你的作品，而不只是晚上听你介绍。写下怎么体验，以及你想听到什么反馈。'],
+  ['分享开发进展', '今天做到了哪一步？可以分享一个新发现，或者聊聊现在卡在哪儿。'],
+  ['介绍我的作品', '从想法到作品，让关注你的人看到它是如何一步步实现的。可以附上体验链接。'],
+];
+
+function writingGuide() {
+  return '<div class="writing-guide"><p>你可以尝试：</p><div class="writing-options">' +
+    writingPrompts.map(([label, hint]) =>
+      '<button class="secondary" type="button" aria-pressed="false" data-writing-prompt="' +
+      escape(hint) + '">' + label + '</button>').join('') +
+    '</div><p class="fine writing-hint" data-writing-hint aria-live="polite"></p></div>';
+}
+
+export function editPost(context, { post, fields, error, stage }) {
   const action = post ? '/posts/' + post.id + '/edit' : '/posts/new';
-  const title = post ? '编辑分享' : '写一条分享';
+  const title = post ? '编辑分享' : '今天正在做什么？';
+  const description = post ? '' : stage === 'morning'
+    ? '分享一个真实需求、一段经历，或者一个想找人聊聊的想法。'
+    : '分享开发进展、遇到的问题，或者邀请其他人来体验你的作品……';
   return page(context, title, '<a class="back" href="' + (post ? '/posts/' + post.id : '/square') +
-    '">← 返回</a>' + heading(title, '可以分享观察、组队想法、产品进展或体验链接。') +
-    postForm({ ...post, ...fields, action, error, label: post ? '保存修改' : '发布分享' }), '/square');
+    '">← 返回</a>' + heading(title, description) +
+    postForm({ ...post, ...fields, action, error, label: post ? '保存修改' : '发布分享',
+      bodyHelp: post ? '' : writingGuide(),
+      bodyNote: post ? '' : '<p class="fine muted">越早让别人参与进来，你就越有机会获得真实反馈，也让更多人理解你的作品。</p>',
+    }), '/square');
 }
 
 function removeForm(action, label) {
@@ -190,17 +259,29 @@ function removeForm(action, label) {
     '吗？"><button class="subtle danger">' + label + '</button></form>';
 }
 
-export function postDetail(context, { post, comments, error, fields = {} }) {
+export function postDetail(context, { post, comments, error, fields = {}, min }) {
+  const isAuthor = post.author_id === context.user.id;
+  const commentForm = min
+    ? unlockPanel(min, '/posts/' + post.id + '#comments', '解锁后即可发表评论。')
+    : '<form method="post" action="/posts/' + post.id + '/comments">' + notice(error) +
+      '<label>写评论<textarea name="body" rows="3" required maxlength="1200">' + escape(fields.body) +
+      '</textarea></label><button>发表评论</button></form>';
   return page(context, post.title || '帖子详情',
-    '<a class="back" href="/square">← 广场</a><article class="panel detail">' +
+    '<a class="back" href="/square">← 广场</a>' + (min ? '<span class="tag preview-label">预览模式</span>' : '') +
+    '<article class="panel detail">' +
     '<div class="post-meta"><span>' + authorLabel(post) + '</span>' + siteAuthorBadge(context, post.author_id) + sourceLabel(post.source) +
     '<time>' + time(post.created_at) + '</time></div>' +
     (post.title ? '<h1>' + escape(post.title) + '</h1>' : '') +
-    '<div class="post-body">' + richText(post.body) + '</div><div class="post-actions">' +
+    '<div class="post-body">' + richText(post.body) + '</div>' +
+    (!isAuthor && post.source === 'participant'
+      ? '<p class="fine muted post-guidance">正在做相关方向？不妨找作者当面聊聊，TA 可能就是你的第一位用户。</p>' : '') +
+    '<div class="post-actions">' +
     findLink(post.author_id, post.source) +
-    (post.author_id === context.user.id ? '<a href="/posts/' + post.id + '/edit">编辑</a>' +
+    (isAuthor ? '<a href="/posts/' + post.id + '/edit">编辑</a>' +
       removeForm('/posts/' + post.id + '/delete', '删除帖子') : '') + '</div></article>' +
     '<section id="comments" class="panel comments"><h2>评论 <span class="muted">' + comments.length + '</span></h2>' +
+    (isAuthor && comments.some((comment) => comment.author_id !== context.user.id)
+      ? '<p class="notice">有人对你的想法感兴趣。比起继续打字，不如当面交流几分钟。</p>' : '') +
     (comments.length ? comments.map((comment) => '<article class="comment"><div class="post-meta"><span>' +
       escape(comment.username) + '</span>' + siteAuthorBadge(context, comment.author_id) + sourceLabel(comment.kind) +
       '<time>' + time(comment.created_at) +
@@ -208,9 +289,7 @@ export function postDetail(context, { post, comments, error, fields = {} }) {
       findLink(comment.author_id, comment.kind) +
       (comment.author_id === context.user.id ? removeForm('/comments/' + comment.id + '/delete', '删除评论') : '') +
       '</div></article>').join('') : '<p class="muted">还没有评论。</p>') +
-    '<form method="post" action="/posts/' + post.id + '/comments">' + notice(error) +
-    '<label>写评论<textarea name="body" rows="3" required maxlength="1200">' + escape(fields.body) +
-    '</textarea></label><button>发表评论</button></form></section>', '/square');
+    commentForm + '</section>', '/square');
 }
 
 export function insightContent({ result, pending, error }) {

@@ -8,6 +8,8 @@
 
 比赛产品的生产部署目录是 VPS `racknerd1` 上的 `/opt/ship-it-web`。
 
+除非用户另有要求，新功能在本地完成并通过验证后，默认创建 Git 提交，再按下文流程部署到 VPS。
+
 所有部署到云端的网页和代码，必须先在本地编写并保留备份，再上传部署。更新比赛应用时，使用 [发布脚本](docs/vps-deployment.md#发布脚本)，按 [赛中更新与回滚](docs/vps-deployment.md#赛中更新与回滚) 保留临时隧道和持久数据。
 
 在 VPS 上部署或调整比赛应用前，先阅读 [比赛应用的安全部署](docs/vps-deployment.md#比赛应用的安全部署)。开启临时隧道、排查微信扫码或赛后关闭服务时，参照 [VPS 部署与更新说明](docs/vps-deployment.md)。

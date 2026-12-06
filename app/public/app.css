@@ -47,9 +47,10 @@ small, .fine, .muted, .insight-stamp { color: var(--muted); }
 .welcome-grid { display: grid; grid-template-columns: 1.13fr 1fr; gap: clamp(24px, 6vw, 74px); align-items: center; margin: 26px 0 36px; }
 .welcome-copy { padding: 32px 0; }
 .event-line { color: var(--accent); font-weight: 720; margin-bottom: 16px; font-size: .94rem; }
-.welcome-copy h1 { font-size: clamp(2.2rem, 5.5vw, 4rem); line-height: 1.15; letter-spacing: -.04em; }
+.welcome-copy h1 { font-size: clamp(2.2rem, 5.5vw, 3.75rem); line-height: 1.15; letter-spacing: -.04em; }
 .welcome-copy h1 span { color: var(--accent); }
 .welcome-copy p { max-width: 31ch; font-size: 1.08rem; color: var(--muted); margin-top: 17px; }
+.welcome-copy p:last-child { color: var(--ink); }
 .previews { display: grid; gap: 12px; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 24px 0; }
 .previews h2 { grid-column: 1 / -1; }
 .preview { padding: 18px; background: var(--leaf); border-radius: var(--radius); }
@@ -60,13 +61,14 @@ small, .fine, .muted, .insight-stamp { color: var(--muted); }
 .auth-tabs a { flex: 1; text-align: center; padding: 7px; border-radius: 7px; text-decoration: none; color: var(--muted); font-weight: 700; }
 .auth-tabs a[aria-current] { background: var(--soft); color: var(--accent-dark); }
 .auth button { width: 100%; }
-.content-grid { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); align-items: start; gap: 15px; }
 .tip { background: var(--leaf); }
 .tip ul { padding-left: 22px; }
 .tip li + li { margin-top: 7px; }
-.mobile-tip { display: none; border-radius: 9px; }
-.mobile-tip summary { padding: 11px 12px; font-weight: 650; cursor: pointer; }
-.mobile-tip ul { margin: 0 12px 12px; }
+.contribution-guide { border-radius: 9px; }
+.contribution-guide summary { padding: 11px 12px; font-weight: 650; cursor: pointer; }
+.contribution-guide > div { padding: 0 12px 12px; }
+.contribution-guide p + p { margin-top: 8px; }
+.contribution-guide ul { margin-bottom: 0; }
 
 form { display: grid; gap: 13px; }
 label { display: grid; gap: 5px; font-size: .94rem; font-weight: 650; }
@@ -92,9 +94,25 @@ button:hover, .button:hover { background: var(--accent-dark); }
 .form-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .notice { background: var(--leaf); border-radius: 10px; padding: 10px 14px; margin: 0 0 14px; }
 .notice.error { background: #fae3db; color: #81270e; margin: 0; }
+.event-guide p + p { margin-top: 6px; }
+.writing-options { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.writing-options [aria-pressed="true"] { background: var(--leaf); border-color: var(--muted); }
+.writing-hint:not(:empty), .post-guidance { margin-top: 10px; }
 .empty { color: var(--muted); }
 
 .post-stack { display: grid; gap: 12px; }
+.preview-label { margin-inline-start: 5px; vertical-align: middle; }
+.preview-teaser {
+  padding-bottom: 30px;
+  -webkit-mask-image: linear-gradient(#000 30%, transparent 100%);
+  mask-image: linear-gradient(#000 30%, transparent 100%);
+  overflow-wrap: anywhere;
+}
+.unlock-panel { margin-top: 14px; background: var(--leaf); scroll-margin-top: 16px; }
+.unlock-panel h2 { margin: 0 0 6px; }
+.unlock-panel p + p { margin-top: 5px; }
+.unlock-panel .button { margin-top: 12px; }
+.preview-logout { margin-top: 12px; }
 .post-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; color: var(--muted); font-size: .86rem; }
 .post-meta > :first-child { font-weight: 680; color: var(--ink); }
 .post-meta time { margin-left: auto; }
@@ -171,9 +189,7 @@ fieldset { border: 1px solid var(--line); border-radius: 9px; margin: 0; min-wid
   .menu { position: fixed; z-index: 1; left: 0; right: 0; bottom: 0; padding: 6px 10px; padding-bottom: calc(6px + env(safe-area-inset-bottom)); background: var(--card); border-top: 1px solid var(--line); justify-content: space-around; }
   .menu a { flex: 1; text-align: center; padding: 11px 3px; font-size: .88rem; }
   .shell { padding: 22px 15px 90px; }
-  .welcome-grid, .content-grid, .previews { grid-template-columns: 1fr; }
-  .mobile-tip { display: block; }
-  .desktop-tip { display: none; }
+  .welcome-grid, .previews { grid-template-columns: 1fr; }
   .welcome-grid { margin: 0 0 23px; gap: 17px; }
   .welcome-copy { padding: 9px 0 0; }
   .welcome-copy h1 { font-size: clamp(2.05rem, 8.2vw, 3.1rem); }

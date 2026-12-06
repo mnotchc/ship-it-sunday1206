@@ -181,6 +181,14 @@ export function siteAuthorId(store) {
   return store.get('SELECT site_author_id FROM event_settings WHERE id = 1').site_author_id;
 }
 
+const guidanceTimes = {
+  morning: '2026-12-06T09:30:00+08:00',
+  build: '2026-12-06T12:00:00+08:00',
+  tryout: '2026-12-06T15:00:00+08:00',
+  beforeDemo: '2026-12-06T18:00:00+08:00',
+  demo: '2026-12-06T19:00:00+08:00',
+};
+
 export function eventSettings(store) {
   return {
     phase: '活动交流',
@@ -189,6 +197,12 @@ export function eventSettings(store) {
     map: { name: '会场桌位', rows: [] },
     ...JSON.parse(store.get('SELECT config FROM event_settings WHERE id = 1').config),
   };
+}
+
+export function guidanceStage(event, now = Date.now()) {
+  const times = { ...guidanceTimes, ...event.guidanceTimes };
+  if (now >= Date.parse(times.demo)) return '';
+  return Object.keys(guidanceTimes).findLast((stage) => now >= Date.parse(times[stage])) || '';
 }
 
 export function locationsOpen(event) {
