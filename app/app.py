@@ -23,7 +23,7 @@ from venue import Venue, required_text, upgrade_grid
 
 
 ROOT = Path(__file__).resolve().parent
-VERSION = "0.0.7"
+VERSION = "0.0.8"
 SESSION_SECONDS = 86400
 PNG_LIMIT = 5 * 1024 * 1024
 STATIC_FILES = {
